@@ -232,10 +232,32 @@ class MailboxStream {
     this.ids = null;
     this.exhausted = state?.done === true;
     this.head = null;
+    /** Set when this mailbox could not be read at all. */
+    this.failure = null;
   }
 
   get id() {
     return String(this.account._id);
+  }
+
+  /**
+   * `peek`, but a failure retires this mailbox instead of failing the page.
+   *
+   * One mailbox being unreadable — a grant that died, a server missing the
+   * token encryption key — must not empty a unified inbox that three other
+   * mailboxes could have answered. The reason is kept and reported alongside
+   * the results, so the gap is visible rather than silent.
+   */
+  async peekSafely() {
+    if (this.failure) return null;
+    try {
+      return await this.peek();
+    } catch (error) {
+      this.failure = error;
+      this.exhausted = true;
+      this.head = null;
+      return null;
+    }
   }
 
   /** Loads the current page of ids, if it is not loaded. */
@@ -398,7 +420,9 @@ const listMessages = async (userId, { accounts, filter = {}, limit = 25, cursor 
     // The lookahead: every mailbox's current head, so the newest can be
     // chosen. Resolved together, so N mailboxes cost one round trip rather
     // than N sequential ones.
-    const heads = await Promise.all(streams.map((stream) => stream.peek()));
+    const heads = await Promise.all(
+      streams.map((stream) => stream.peekSafely()),
+    );
 
     let bestIndex = -1;
     let bestAt = -Infinity;
@@ -419,6 +443,13 @@ const listMessages = async (userId, { accounts, filter = {}, limit = 25, cursor 
   };
 
   const messages = await drain([]);
+
+  const failed = streams.filter((stream) => stream.failure);
+
+  // Every mailbox failed, so there is nothing to show and no partial answer
+  // to give. Reporting an empty inbox as a success here would be the worst
+  // outcome: it looks exactly like a mailbox with no mail in it.
+  if (failed.length === streams.length) throw failed[0].failure;
 
   const exhausted = streams.every((stream) => stream.exhausted && !stream.head);
 
@@ -444,6 +475,18 @@ const listMessages = async (userId, { accounts, filter = {}, limit = 25, cursor 
       (total, stream) => total + (stream.resultSizeEstimate || 0),
       0,
     ),
+    // The mailboxes that are missing from these results, and why. A client
+    // can say "3 of 4 mailboxes" rather than quietly showing less mail than
+    // the user has.
+    unavailable: failed.map((stream) => ({
+      accountId: stream.id,
+      email: stream.account.email,
+      reason: stream.failure.message,
+      // True when the server cannot read the stored grant at all, which is
+      // its own configuration problem and not something the user can fix by
+      // reconnecting.
+      isServerConfiguration: stream.failure.isKeyFailure === true,
+    })),
   };
 };
 

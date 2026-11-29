@@ -111,6 +111,34 @@ const assertConfigured = () => {
 };
 
 /**
+ * The refusal for *reading* a token when no key is configured.
+ *
+ * Deliberately not `assertConfigured`. That message ends "generate one with
+ * openssl rand -base64 32", which is the right advice before anything has
+ * been sealed and actively destructive afterwards: a fresh key cannot open
+ * tokens sealed with the old one, so following it turns every connected
+ * mailbox into a row whose grant can never be decrypted again.
+ *
+ * The usual cause is not a missing key at all — it is a key that exists on
+ * one deployment and not another, with both pointed at the same database.
+ * The mailbox was connected against the server that has it and is being read
+ * from the server that does not. So this says so, and says to copy the key
+ * rather than make one.
+ */
+const openWithoutKeyError = () => {
+  const error = new ApiError(
+    `${KEY_ENV} is not configured on this server, so an already-stored ` +
+      "Google token cannot be read. If a mailbox was connected against a " +
+      "different deployment, copy that deployment's key here — do NOT " +
+      "generate a new one, because a new key cannot open tokens sealed with " +
+      "the old one and every connected mailbox would have to be reconnected.",
+    503,
+  );
+  error.isKeyFailure = true;
+  return error;
+};
+
+/**
  * Seals a string. The result is safe to store and useless without the key.
  *
  * Format: `v1.<iv>.<tag>.<ciphertext>`, each part base64. Self-describing, so
@@ -180,7 +208,7 @@ const open = (sealed) => {
   const ciphertext = Buffer.from(cipherPart, "base64");
 
   const keys = allKeys();
-  if (keys.length === 0) assertConfigured();
+  if (keys.length === 0) throw openWithoutKeyError();
 
   // Tried against every key, newest first. A value sealed before a rotation
   // opens under an old key; one that opens under none of them was either
@@ -192,11 +220,16 @@ const open = (sealed) => {
 
   if (opened !== undefined) return opened;
 
-  throw new ApiError(
+  const error = new ApiError(
     "A stored Google token could not be decrypted with any configured key. " +
       `Check ${KEY_ENV} (and ${OLD_KEYS_ENV} if it was rotated).`,
-    500,
+    503,
   );
+  // Tells the callers apart: this is the server's configuration, not a
+  // grant the user revoked — so nothing should mark the mailbox as needing
+  // re-consent, which would overwrite a perfectly good stored token.
+  error.isKeyFailure = true;
+  throw error;
 };
 
 /**
@@ -223,6 +256,7 @@ const needsResealing = (sealed) => {
 
 module.exports = {
   KEY_ENV,
+  openWithoutKeyError,
   OLD_KEYS_ENV,
   isConfigured,
   assertConfigured,

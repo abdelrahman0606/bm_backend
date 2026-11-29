@@ -9,6 +9,7 @@ const syncService = require("./gmailSyncService");
 const pushService = require("./gmailPushService");
 const audit = require("./gmailAuditService");
 const storage = require("./gmailStorage");
+const secretBox = require("../../core/security/secretBox");
 
 /**
  * HTTP for the Gmail feature.
@@ -158,11 +159,15 @@ exports.listMessages = asyncHandler(async (req, res) => {
 
   ok(res, result.messages, "Messages fetched successfully", {
     total: result.total,
+    estimate: result.estimate,
     page: result.page,
     limit: result.limit,
     hasMore: result.hasMore,
     nextPageToken: result.nextPageToken,
     source: result.source,
+    // Mailboxes that could not be read, so a partial inbox says it is one
+    // rather than looking like a mailbox with less mail in it.
+    unavailable: result.unavailable,
   });
 });
 
@@ -593,6 +598,20 @@ exports.health = asyncHandler(async (req, res) => {
     {
       // Which read path is in force, and therefore where mail is held.
       storage: storage.describe(),
+      // Whether this server can read the grants it already holds. Reported
+      // because it is the likeliest reason for everything failing at once,
+      // and it is otherwise invisible: a key configured on one deployment
+      // and not another, with both pointed at the same database, makes every
+      // mailbox unreadable on the one that lacks it.
+      tokenKey: {
+        configured: secretBox.isConfigured(),
+        variable: secretBox.KEY_ENV,
+        note: secretBox.isConfigured()
+          ? null
+          : "Stored Google tokens cannot be read on this server. If a "
+            + "mailbox was connected against another deployment, copy that "
+            + "deployment's key here rather than generating a new one.",
+      },
       push: {
         // Whether Gmail can be asked to publish at all.
         watchConfigured: watchService.isConfigured(),

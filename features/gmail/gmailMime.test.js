@@ -451,6 +451,63 @@ describe("sealing refresh tokens", () => {
     });
   });
 
+test("reading without a key never advises generating one", () => {
+    // The dangerous case. Before anything is sealed, "generate a key" is
+    // right. Once tokens exist it is destructive: a new key cannot open
+    // them, so following that advice turns every connected mailbox into a
+    // row whose grant can never be decrypted. The read path has to say
+    // something different.
+    withKeys(null, null, () => {
+      assert.throws(
+        () => box.open("v1.aaaa.bbbb.cccc"),
+        (error) => {
+          assert.ok(
+            !/generate/i.test(error.message) ||
+              /do NOT generate/i.test(error.message),
+            `read failure advised generating a key: ${error.message}`,
+          );
+          assert.match(error.message, /copy that deployment's key/i);
+          // 503, not 500: the server is misconfigured, not broken.
+          assert.equal(error.statusCode, 503);
+          return true;
+        },
+      );
+    });
+  });
+
+  test("sealing without a key still says to generate one", () => {
+    // Nothing is sealed yet, so there is nothing a new key would destroy.
+    withKeys(null, null, () => {
+      assert.throws(() => box.seal("token"), /Generate one with/);
+    });
+  });
+
+  test("a key failure is marked as the server's, not the user's", () => {
+    // What stops a caller flagging the mailbox for re-consent: reconnecting
+    // cannot fix a missing key, and doing it would overwrite a stored token
+    // that is perfectly good.
+    withKeys(null, null, () => {
+      try {
+        box.open("v1.aaaa.bbbb.cccc");
+        assert.fail("expected a refusal");
+      } catch (error) {
+        assert.equal(error.isKeyFailure, true);
+      }
+    });
+
+    // The same for a value no configured key can open.
+    const sealed = withKeys(key(), null, () => box.seal("token"));
+    withKeys(key(), null, () => {
+      try {
+        box.open(sealed);
+        assert.fail("expected a refusal");
+      } catch (error) {
+        assert.equal(error.isKeyFailure, true);
+        assert.equal(error.statusCode, 503);
+      }
+    });
+  });
+
   test("a tampered value is refused, not quietly misread", () => {
     withKeys(key(), null, () => {
       const sealed = box.seal("token");
