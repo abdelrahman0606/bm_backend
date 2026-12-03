@@ -233,6 +233,8 @@ exports.listMessages = async (userId, options = {}) => {
     hasMore: result.nextCursor !== null,
     nextPageToken: result.nextCursor,
     source: "gmail",
+    // Mailboxes missing from this page, and why. Empty in the normal case.
+    unavailable: result.unavailable || [],
   };
 };
 

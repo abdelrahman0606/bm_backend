@@ -5,7 +5,7 @@ The backend talks to two independent MongoDB deployments:
 | Connection             | Deployment                      | Used by                                                                         |
 | ---------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
 | `atlasConnection`      | MongoDB Atlas (`MONGODB_URI`)   | users, auth, companies, invitations, notifications, canvas, files, whatsapp, attendance, my day |
-| `localMongoConnection` | Local MongoDB (`MONGODB_LOCAL_URI`) | Time Management sharing (`features/time_management_sharing`) — **only**      |
+| `localMongoConnection` | Local MongoDB (`MONGODB_LOCAL_URI`) | Time Management sharing (`features/time_management_sharing`) and Gmail storage (`features/gmail/gmailStorage.js`) |
 | `tasksDb`              | Atlas (`TASKS_MONGODB_URI`)     | tasks management (pre-existing separate connection, untouched)                   |
 
 Neither connection is a fallback for the other. A model is bound to exactly one
@@ -40,9 +40,71 @@ MONGODB_URI=mongodb+srv://...
 # Separate Atlas connection used by tasks management (unchanged)
 TASKS_MONGODB_URI=mongodb+srv://...
 
-# Local MongoDB Community Server — Time Management only.
+# Time Management only — see "Where the Time Management database lives" below.
+MONGODB_LOCAL_URI=mongodb://127.0.0.1:27017/time_management_db?replicaSet=rs-tm
+```
+
+### Where the Time Management database lives
+
+`MONGODB_LOCAL_URI` names a MongoDB *deployment of its own*. "Local" describes
+the separation, not the host: the variable has to point at a server that is
+actually running, and there are two ways to give it one. Two features depend on
+it — Time Management sharing and Gmail storage — so neither works while it is
+unreachable.
+
+**A. A self-hosted mongod on 127.0.0.1** — the choice this project is set up
+for, and what `config.env` and `production/config.env` point at:
+
+```ini
+# development machine: loopback only, no users (see the Windows section below)
+MONGODB_LOCAL_URI=mongodb://127.0.0.1:27017/time_management_db?replicaSet=rs-tm
+
+# deployment server: authentication on, least-privilege user (see the Ubuntu section)
 MONGODB_LOCAL_URI=mongodb://tm_app:<password>@127.0.0.1:27017/time_management_db?authSource=time_management_db&replicaSet=rs-tm
 ```
+
+Time Management data never leaves the machine it was recorded on. The cost is
+that **every** machine running the backend needs its own mongod, installed
+*and* initiated as the single-node replica set `rs-tm` — a standalone has no
+transactions, so the usage-sync endpoint silently falls back to non-atomic
+writes. The scripts do all of it:
+
+| Machine | Script |
+| ------- | ------ |
+| Ubuntu server | `sudo ./scripts/setup-local-mongod-linux.sh --config <config.env>` — installs, configures, enables, creates users, writes the URI |
+| Windows dev   | `scripts/start-local-mongod.cmd`, then once `node scripts/init-local-mongod-replicaset.js` |
+| Windows dev, at logon | `powershell -ExecutionPolicy Bypass -File scripts/install-local-mongod-autostart.ps1` — the counterpart of `systemctl enable mongod` |
+
+**B. A separate database on the Atlas cluster** — the fallback when a machine
+cannot host a mongod of its own, such as the Docker and Fly deployments:
+
+```ini
+MONGODB_LOCAL_URI=mongodb+srv://<user>:<password>@<cluster>/time_management_db?retryWrites=true&w=majority
+```
+
+Nothing to install, and transactions still work because an Atlas cluster is
+already a replica set. The isolation this architecture is built on survives: a
+different database name means the Time Management models still cannot read or
+write a collection that belongs to `bm`, and neither connection is ever a
+fallback for the other. Two caveats — the data is then on Atlas after all, and
+do **not** carry a `replicaSet=` option over to a `mongodb+srv` URI, because
+the SRV record discovers the set.
+
+#### When nothing is listening on 27017
+
+Atlas still connects and the rest of the API serves normally, while startup
+logs
+
+```
+[local-mongo-db] connection error: connect ECONNREFUSED 127.0.0.1:27017
+[database] local MongoDB still unavailable: connect ECONNREFUSED 127.0.0.1:27017
+```
+
+every 10 seconds and every Time Management route answers 503. On Windows that
+usually means mongod is simply not started — the portable one is not a service
+— so run `scripts/start-local-mongod.cmd`, or register the logon task above. On
+the server, check `systemctl status mongod`; on a server where
+`setup-local-mongod-linux.sh` has never been run there is no mongod at all.
 
 Optional:
 
@@ -150,12 +212,26 @@ which needs no installer and no administrator rights:
    MONGODB_LOCAL_URI=mongodb://127.0.0.1:27017/time_management_db?replicaSet=rs-tm
    ```
 
+5. Optional, so a reboot does not leave Time Management at 503 until someone
+   remembers step 2:
+
+   ```bash
+   powershell -ExecutionPolicy Bypass -File scripts/install-local-mongod-autostart.ps1
+   ```
+
+   This registers a per-user scheduled task — no administrator rights, no
+   service — that runs `start-local-mongod.cmd` at logon. It is the Windows
+   counterpart of `systemctl enable mongod` on the server. `-Remove`
+   unregisters it. `start-local-mongod.cmd` exits quietly when mongod is
+   already listening, so the task and a manual start cannot collide.
+
 It binds to `127.0.0.1` only and runs without authentication, which is
 acceptable for a loopback-only development server and is **not** how the
 production server is configured (see below: there, authentication and a
-least-privilege user are required). mongod is not a service here, so it has to
-be started again after a reboot — the backend logs the failure, retries every
-10s, and Time Management recovers on its own once mongod is up.
+least-privilege user are required). Without step 5 mongod is not started for
+you, so after a reboot it has to be started again by hand — the backend logs
+the failure, retries every 10s, and Time Management recovers on its own once
+mongod is up.
 
 ## Installing local MongoDB on the deployment server (Ubuntu 22.04 / 24.04)
 
@@ -297,14 +373,23 @@ sudo ufw deny 27017               # defence in depth, if ufw is in use
 - Add `MONGODB_LOCAL_URI` to the `config.env` that sits next to the
   `production/server` binary on the server. The app will not start without it.
 - Percent-encode any special characters in the password.
-- `mongod` must be enabled (`systemctl enable mongod`) so it comes back before
-  PM2 restarts the app after a reboot. If PM2 wins the race, the app starts,
-  logs the failure and recovers on the 10s retry — Time Management answers 503
-  until then.
-- No change to `.github/workflows/deploy.yml`, `Dockerfile` or `fly.toml` is
-  required by this work. Note that the Docker/Fly deployments have no local
-  MongoDB of their own: they need `MONGODB_LOCAL_URI` pointed at a reachable
-  MongoDB (a sidecar or host service) or Time Management stays at 503 there.
+- **It must point at a MongoDB that exists on that machine's network.** A bare
+  Ubuntu server has nothing listening on 27017 until
+  `sudo ./scripts/setup-local-mongod-linux.sh --config <config.env>` has been
+  run on it — that script is the whole of option A for the server, and it
+  writes `MONGODB_LOCAL_URI` into the `config.env` you point it at. Until then,
+  Time Management answers 503 and startup logs
+  `ECONNREFUSED 127.0.0.1:27017` every 10 seconds.
+- `mongod` must be enabled (`systemctl enable mongod`, which the script does)
+  so it comes back before PM2 restarts the app after a reboot. If PM2 wins the
+  race, the app starts, logs the failure and recovers on the 10s retry — Time
+  Management answers 503 until then.
+- The Docker and Fly deployments are the exception: those images contain no
+  mongod and `fly.toml` declares no volume, so they need option B — a Fly
+  secret, `flyctl secrets set MONGODB_LOCAL_URI=mongodb+srv://…/time_management_db`
+  — or Time Management stays at 503 there. No change to
+  `.github/workflows/deploy.yml`, `Dockerfile` or `fly.toml` is required by
+  this work.
 - Back up the local database yourself — it has none of Atlas's managed
   backups. For example a daily `mongodump` of `time_management_db` to
   persistent storage.

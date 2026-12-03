@@ -6,6 +6,7 @@ const client = require("./gmailClient");
 const { GmailThread } = require("./gmailThreadModel");
 const directReader = require("./gmailDirectReader");
 const storage = require("./gmailStorage");
+const accountService = require("./gmailAccountService");
 const messageService = require("./gmailMessageService");
 
 /**
@@ -753,6 +754,94 @@ describe("the direct read path", () => {
     } finally {
       if (saved === undefined) delete process.env.GMAIL_STORE_MESSAGES;
       else process.env.GMAIL_STORE_MESSAGES = saved;
+    }
+  });
+
+test("one unreadable mailbox does not empty a unified inbox", async () => {
+    // The failure that produced this test: a server missing the token
+    // encryption key made every mailbox unreadable, and the whole inbox
+    // answered 500. With several mailboxes, the ones that work must still
+    // answer, and the gap has to be visible rather than silent.
+    const working = {
+      _id: "acc-ok",
+      email: "ok@example.com",
+      userId: "u1",
+    };
+    const broken = {
+      _id: "acc-bad",
+      email: "bad@example.com",
+      userId: "u1",
+    };
+
+    const keyError = new Error("no key on this server");
+    keyError.isKeyFailure = true;
+
+    const original = accountService.clientFor;
+    accountService.clientFor = (account) =>
+      String(account._id) === "acc-bad"
+        ? {
+            messages: {
+              list: async () => {
+                throw keyError;
+              },
+              get: async () => {
+                throw keyError;
+              },
+            },
+          }
+        : {
+            messages: {
+              list: async () => ({ messages: [{ id: "m1" }] }),
+              get: async () => rawMessage({ id: "m1" }),
+            },
+          };
+
+    try {
+      const result = await directReader.listMessages("u1", {
+        accounts: [working, broken],
+        filter: {},
+        limit: 10,
+      });
+
+      assert.equal(result.messages.length, 1, "the working mailbox answered");
+      assert.equal(result.messages[0].gmailId, "m1");
+      assert.equal(result.unavailable.length, 1);
+      assert.equal(result.unavailable[0].email, "bad@example.com");
+      assert.equal(result.unavailable[0].isServerConfiguration, true);
+    } finally {
+      accountService.clientFor = original;
+    }
+  });
+
+  test("every mailbox failing is an error, not an empty inbox", async () => {
+    // An empty list reported as a success looks exactly like a mailbox with
+    // no mail in it, which is the one outcome worse than an error.
+    const broken = { _id: "acc-bad", email: "bad@example.com", userId: "u1" };
+    const other = { _id: "acc-bad2", email: "bad2@example.com", userId: "u1" };
+
+    const original = accountService.clientFor;
+    accountService.clientFor = () => ({
+      messages: {
+        list: async () => {
+          throw new Error("no key on this server");
+        },
+        get: async () => {
+          throw new Error("no key on this server");
+        },
+      },
+    });
+
+    try {
+      await assert.rejects(
+        directReader.listMessages("u1", {
+          accounts: [broken, other],
+          filter: {},
+          limit: 10,
+        }),
+        /no key on this server/,
+      );
+    } finally {
+      accountService.clientFor = original;
     }
   });
 
