@@ -53,6 +53,7 @@ Open `config.env` with any text editor:
 PORT=8000
 NODE_ENV=production
 MONGODB_URI=mongodb+srv://yourUser:yourPassword@cluster.mongodb.net/dbName
+MONGODB_LOCAL_URI=mongodb://tm_app:yourPassword@127.0.0.1:27017/time_management_db?authSource=time_management_db&replicaSet=rs-tm
 JWT_SECRET=replace_this_with_a_long_random_string
 FIREBASE_PROJECT_ID=your-project-id
 FIREBASE_CLIENT_EMAIL=your@email.iam.gserviceaccount.com
@@ -61,6 +62,14 @@ FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY----
 
 > ✅ Make sure every variable has a real value.  
 > ✅ `MONGODB_URI` must point to a reachable database from the server.  
+> ✅ `MONGODB_LOCAL_URI` is the separate Time Management database, and it runs
+> **on the server itself**. Don't type it by hand: run
+> `sudo ./scripts/setup-local-mongod-linux.sh --config <path to this config.env>`
+> once, and it installs mongod, enables it, creates the `tm_app` user and writes
+> this line for you. Until that is done Time Management answers 503 and the log
+> fills with `ECONNREFUSED 127.0.0.1:27017` every 10 seconds. A container or Fly
+> machine has no mongod and needs an Atlas URI instead — see
+> `DUAL_DATABASE_SETUP.md`.  
 > ✅ `NODE_ENV` must be `production`.
 
 ---
@@ -241,6 +250,7 @@ scp -r production/ user@ip-السيرفر:/opt/myapp/
 PORT=8000
 NODE_ENV=production
 MONGODB_URI=mongodb+srv://yourUser:yourPassword@cluster.mongodb.net/dbName
+MONGODB_LOCAL_URI=mongodb://tm_app:yourPassword@127.0.0.1:27017/time_management_db?authSource=time_management_db&replicaSet=rs-tm
 JWT_SECRET=ضع_هنا_نصاً_عشوائياً_طويلاً
 FIREBASE_PROJECT_ID=your-project-id
 FIREBASE_CLIENT_EMAIL=your@email.iam.gserviceaccount.com
@@ -249,6 +259,13 @@ FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY----
 
 > ✅ تأكد أن كل متغير له قيمة حقيقية.  
 > ✅ `MONGODB_URI` يجب أن يكون قاعدة بيانات يمكن الوصول إليها من السيرفر.  
+> ✅ `MONGODB_LOCAL_URI` هي قاعدة بيانات Time Management المنفصلة، وهي تعمل
+> **على السيرفر نفسه**. لا تكتبها يدوياً: نفّذ مرة واحدة
+> `sudo ./scripts/setup-local-mongod-linux.sh --config <مسار config.env>`
+> فيثبّت mongod ويُفعّله ويُنشئ المستخدم `tm_app` ويكتب هذا السطر بنفسه. وقبل
+> ذلك ستُجيب خدمات Time Management بـ 503 ويطبع السجل
+> `ECONNREFUSED 127.0.0.1:27017` كل 10 ثوانٍ. أما الحاوية أو Fly فلا mongod
+> فيها وتحتاج رابط Atlas — راجع `DUAL_DATABASE_SETUP.md`.  
 > ✅ `NODE_ENV` يجب أن تكون قيمتها `production`.
 
 ---

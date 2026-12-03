@@ -92,6 +92,9 @@ const deviceAgentRoute = require("./features/device_control/deviceAgentRoute");
 const gmailRoute = require("./features/gmail/gmailRoute");
 const gmailPushRoute = require("./features/gmail/gmailPushRoute");
 const gmailScheduler = require("./features/gmail/gmailScheduler");
+// Files Box: the shared copy of the app's local boxes, and the per-box ACL
+// that lets one reach somebody else.
+const filesBoxRoute = require("./features/files_box/filesBoxRoute");
 
 const ApiError = require("./utils/apiError");
 const globalError = require("./middlewares/errorMiddleware");
@@ -147,6 +150,10 @@ app.use("/api/v1/device-agent", deviceAgentRoute);
 // user token middleware.
 app.use("/api/v1/gmail", gmailRoute);
 app.use("/api/v1/gmail-push", gmailPushRoute);
+
+// Files Box. Boxes are local-first in the client and work with no network at
+// all; this is the shared copy and the only authority on who may open one.
+app.use("/api/v1/files-box", filesBoxRoute);
 
 app.use((req, res, next) =>
   next(new ApiError(`Can't find this route: ${req.originalUrl}`, 400)),

@@ -29,6 +29,16 @@ if not defined MONGO_HOME (
   exit /b 1
 )
 
+rem Already running - started by hand, or by the logon task that
+rem scripts\install-local-mongod-autostart.ps1 registers. A second mongod
+rem cannot take the dbpath lock, and the error it prints instead reads like a
+rem corrupt data directory, so say plainly that there is nothing to do.
+netstat -ano | findstr /r /c:"127.0.0.1:27017 .*LISTENING" >nul 2>&1
+if not errorlevel 1 (
+  echo [start-local-mongod] mongod is already listening on 127.0.0.1:27017 - nothing to do.
+  exit /b 0
+)
+
 if not exist "%MONGO_DATA%\db" mkdir "%MONGO_DATA%\db"
 if not exist "%MONGO_DATA%\log" mkdir "%MONGO_DATA%\log"
 
