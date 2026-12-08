@@ -25,6 +25,18 @@ const EVENT_TYPES = Object.freeze({
    * records, so the live feed and the audit trail read alike.
    */
   GMAIL: "gmail",
+  /**
+   * Social Media publishing.
+   *
+   * One type for the feature, with the change named in the event's `action`
+   * (`post.created`, `target.queued`, `target.published`, `target.failed`,
+   * `schedule.fired`, `account.needs_attention`...), the same shape Gmail and
+   * Device Control use. The Flutter client registers a single handler for
+   * `social_media` and routes on the action — see
+   * `lib/features/social_media/websocket/social_media_event.dart`, whose
+   * `SocialEventAction.fromName` is the authority on the action vocabulary.
+   */
+  SOCIAL_MEDIA: "social_media",
 });
 
 module.exports = { EVENT_TYPES };

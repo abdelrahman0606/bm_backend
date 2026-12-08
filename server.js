@@ -63,6 +63,15 @@ require("./features/gmail/gmailLabelModel");
 require("./features/gmail/gmailDraftModel");
 require("./features/gmail/gmailOperationLogModel");
 require("./features/gmail/gmailPushNotificationModel");
+// Social Media Models
+require("./features/social_media/socialAccountModel");
+require("./features/social_media/socialOAuthRequestModel");
+require("./features/social_media/socialBrowserLoginModel");
+require("./features/social_media/socialPostModel");
+require("./features/social_media/socialCampaignModel");
+require("./features/social_media/socialPublishLogModel");
+require("./features/social_media/socialAnalyticsModel");
+require("./features/social_media/socialSettingsModel");
 const {
   prepareTimeManagementCollections,
 } = require("./features/time_management_sharing/timeManagementCollections");
@@ -95,6 +104,12 @@ const gmailScheduler = require("./features/gmail/gmailScheduler");
 // Files Box: the shared copy of the app's local boxes, and the per-box ACL
 // that lets one reach somebody else.
 const filesBoxRoute = require("./features/files_box/filesBoxRoute");
+// Social Media: the user API, the signed public media endpoint the networks
+// fetch from, and the worker that publishes scheduled posts whether or not a
+// client is open.
+const socialMediaRoute = require("./features/social_media/socialMediaRoute");
+const socialPublicRoute = require("./features/social_media/socialPublicRoute");
+const socialScheduler = require("./features/social_media/socialScheduler");
 
 const ApiError = require("./utils/apiError");
 const globalError = require("./middlewares/errorMiddleware");
@@ -154,6 +169,13 @@ app.use("/api/v1/gmail-push", gmailPushRoute);
 // Files Box. Boxes are local-first in the client and work with no network at
 // all; this is the shared copy and the only authority on who may open one.
 app.use("/api/v1/files-box", filesBoxRoute);
+
+// Social Media publishing. The public media endpoint is mounted separately
+// because its caller is Instagram's or TikTok's fetcher, which has no session:
+// the signed link is the credential. It must never sit behind the user token
+// middleware, and nothing behind that middleware may reach it.
+app.use("/api/v1/social", socialMediaRoute);
+app.use("/api/v1/social-public", socialPublicRoute);
 
 app.use((req, res, next) =>
   next(new ApiError(`Can't find this route: ${req.originalUrl}`, 400)),
@@ -220,6 +242,13 @@ const start = async () => {
   // days, and sweeps anything a crashed worker left claimed. This is what
   // makes mail arrive while no client is open.
   gmailScheduler.start();
+
+  // Publish scheduled social media posts at their time, and keep published
+  // posts' metrics up to date. This is what makes scheduling the server's: a
+  // scheduled post goes out with no client running, and `GET /social/settings`
+  // reports whether this worker is actually active so the composer can say so
+  // before somebody schedules a week of content.
+  socialScheduler.start();
 };
 
 start().catch((err) => {
@@ -239,6 +268,15 @@ const shutdown = async (signal) => {
 
   timeManagementShareScheduler.stop();
   gmailScheduler.stop();
+  socialScheduler.stop();
+
+  // Every signed-in Chrome this feature opened. Left running they keep a
+  // profile directory locked, and the next start cannot reuse it.
+  try {
+    await require("./features/social_media/socialBrowserSessionManager").closeAll();
+  } catch (error) {
+    console.error("[social-browser] shutdown:", error.message);
+  }
 
   if (server) {
     await new Promise((resolve) => {
