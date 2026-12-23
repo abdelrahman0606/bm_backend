@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { redactMongoUri, readRequiredUri } = require("../mongoUriUtils");
+const { mongoSocketOptions } = require("../mongoDnsLookup");
 
 /** Environment variable holding the MongoDB Atlas connection string. */
 const ATLAS_URI_ENV = "MONGODB_URI";
@@ -56,8 +57,11 @@ const connectAtlas = async () => {
   bindLifecycleListeners();
   const uri = getAtlasUri();
 
+  // `mongoSocketOptions()` is empty unless MONGODB_DNS_SERVERS is set, in which
+  // case the shard hostnames are resolved through those servers instead of the
+  // operating system's resolver. See infrastructure/database/mongoDnsLookup.js.
   connecting = mongoose
-    .connect(uri)
+    .connect(uri, mongoSocketOptions())
     .then(() => {
       console.log(
         `[atlas-db] connected to ${redactMongoUri(uri)} (host ${atlasConnection.host})`,

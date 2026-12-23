@@ -25,6 +25,45 @@ const RESOURCE_TYPES = [
   // to rewrite the rules everyone is under.
   "device",
   "devicePolicy",
+  // Accounting & Financial Management. Deliberately several resources rather
+  // than one, because the work is divided this way in practice: the person
+  // who posts entries is not the person who closes a period, and neither is
+  // the person who may see everybody's salary. Kept in lockstep with
+  // `features/accounting/accountingConstants.js` (RESOURCES) and with
+  // Flutter's `ResourceType` -- a value that exists on one side only is
+  // silently dropped by `sanitizePermissions` below.
+  "accounting",
+  "accountingSettings",
+  "chartOfAccounts",
+  "journalEntry",
+  "generalLedger",
+  "financialPeriod",
+  "financialReport",
+  "orgUnit",
+  "employeeFinance",
+  "employeeTime",
+  "employeeTimeApproval",
+  "payroll",
+  "payrollApproval",
+  "invoice",
+  "expense",
+  "expenseApproval",
+  "supplier",
+  "customer",
+  "cashAccount",
+  "bankAccount",
+  "budget",
+  "financialDocument",
+  // Human Resources. Separate from the accounting resources on purpose: a
+  // recruiter who may read applications must not thereby be able to read the
+  // ledger, and somebody who may renew a contract is not somebody who may see
+  // every salary. Kept in lockstep with `features/hr/hrConstants.js`
+  // (RESOURCES) and with Flutter's `ResourceType`.
+  "employmentContract",
+  "employeeDocument",
+  "jobPosting",
+  "jobApplication",
+  "careersSite",
 ];
 
 /**

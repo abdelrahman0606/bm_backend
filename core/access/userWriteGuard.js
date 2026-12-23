@@ -5,7 +5,7 @@ const { scopeEnforced } = require("./accessConfig");
 /**
  * The ceiling on what a user write may contain.
  *
- * Two different questions live here and they are enforced differently:
+ * Three different questions live here and they are enforced differently:
  *
  *  - *Scope* — may this actor touch this member at all? Staged behind
  *    `ACCESS_ENFORCE`, because no account carries grants yet.
@@ -13,6 +13,12 @@ const { scopeEnforced } = require("./accessConfig");
  *    Always enforced. It can only ever refuse an attempt to rise above the
  *    actor's own level, so it cannot interfere with ordinary work, and it is
  *    the check that makes the stored role and permission list trustworthy.
+ *  - *Rank* — may this actor act on **this particular member**? Also always
+ *    enforced. Scope asks whether they may write to members; it never asks
+ *    who the member is. Without rank, a junior holding a `member:delete`
+ *    grant could remove a master, and anybody at all could block one — which
+ *    is escalation by removal rather than by promotion, and the escalation
+ *    check above does not see it because nothing is being granted.
  *
  * Both are judged against what is *changing*. The client sends a whole user
  * object on every edit, so re-sending a role or a grant that is already
@@ -111,8 +117,50 @@ const assertMemberWriteAllowed = (actor, targetId, action = "update") => {
   }
 };
 
+/**
+ * Whether the actor may act on this member at all, by rank.
+ *
+ * Strictly more senior, the same ceiling `canAssignRole` puts on promotion:
+ * somebody who cannot make a manager cannot remove, demote or lock one out
+ * either. Equal rank is not below it — being able to remove your own level is
+ * being able to remove whoever disagrees with you.
+ *
+ * Takes the stored member, not an id, so the caller has already established
+ * that they exist and owes the 404 rather than this.
+ *
+ * Three deliberate passes:
+ *
+ *  - **Master** outranks everybody, including a role off the chain.
+ *  - **Yourself** is not an escalation. Leaving your own account, or stepping
+ *    down from your own role, is a thing people do; the privileged fields are
+ *    handled by [sanitizeUserWrite] either way.
+ *  - Nothing else. A role that is not on `ROLE_CHAIN` — `trainer` is one
+ *    today, since the user model's enum lists it and the chain does not — can
+ *    be acted on by a master and nobody else. That is the safe direction to
+ *    fail in: a record whose seniority nobody can read is the last one to
+ *    remove on a guess, and a refusal is visible where a silent "treat it as
+ *    junior" would not be.
+ */
+const assertMayOutrank = (actor, target, action = "delete") => {
+  if (!actor || !actor.isAuthenticated) {
+    throw new ApiError("Authentication required", 401);
+  }
+  if (actor.isMaster) return;
+  if (target && String(target._id ?? target.id) === String(actor.id)) return;
+
+  const targetRole = String((target && target.role) ?? "").trim();
+  if (engine.canManageRole(actor.role, targetRole)) return;
+
+  throw new ApiError(
+    `You may not ${action} a member whose role is "${targetRole || "unknown"}": ` +
+      "it is not below your own.",
+    403,
+  );
+};
+
 module.exports = {
   sanitizeUserWrite,
   assertMemberWriteAllowed,
+  assertMayOutrank,
   _grantKey,
 };

@@ -1,0 +1,706 @@
+{
+  "info": {
+    "name": "BM — AI Assistant",
+    "description": "One chat through which anything the application can do can be asked for in a sentence. Set {{base_url}} (e.g. http://127.0.0.1:7070/api/v1) and {{token}}; POST /ai/message stores the returned chatId into {{chat_id}} and a pending confirmation into {{confirmation_id}}, so the requests below run in order.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:7070/api/v1"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "chat_id",
+      "value": ""
+    },
+    {
+      "key": "confirmation_id",
+      "value": ""
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Status — which model answers, and the tool catalogue",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/status",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "status"
+          ]
+        },
+        "description": "Read this first when something is wrong: the configured provider, whether it is reachable, the loop's limits, and every tool the signed-in caller can reach."
+      }
+    },
+    {
+      "name": "Ask — first message of a conversation",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const data = pm.response.json().data;",
+              "if (data && data.chatId) pm.collectionVariables.set('chat_id', data.chatId);",
+              "if (data && data.confirmation) pm.collectionVariables.set('confirmation_id', data.confirmation.confirmationId);",
+              "pm.test('answered', () => pm.expect(data.reply).to.be.a('string').and.not.empty);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"how many companies do we have?\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "No chatId: a conversation is started and its id comes back. Every message after this one carries what was last returned."
+      }
+    },
+    {
+      "name": "Ask — a follow-up in the same conversation",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const data = pm.response.json().data;",
+              "if (data && data.chatId) pm.collectionVariables.set('chat_id', data.chatId);",
+              "if (data && data.confirmation) pm.collectionVariables.set('confirmation_id', data.confirmation.confirmationId);"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"and what are they called?\",\n  \"chatId\": \"{{chat_id}}\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Ask — something that changes data (suspends)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const data = pm.response.json().data;",
+              "if (data && data.chatId) pm.collectionVariables.set('chat_id', data.chatId);",
+              "if (data && data.confirmation) pm.collectionVariables.set('confirmation_id', data.confirmation.confirmationId);",
+              "pm.test('nothing written yet', () => pm.expect(data.type).to.eql('confirmation_request'));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"add a company called Acme\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers type: confirmation_request and writes nothing. The client shows data.confirmation.message and answers it with POST /ai/confirm."
+      }
+    },
+    {
+      "name": "Ask — with a file attached",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"create a company called Acme, this is its logo\",\n  \"chatId\": \"{{chat_id}}\",\n  \"attachments\": [\n    {\n      \"key\": \"logo_1\",\n      \"name\": \"logo.png\",\n      \"mime\": \"image/png\",\n      \"sizeBytes\": 20481\n    }\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "The model is told a file is here and what it is — never its bytes and never where it lives. It answers with the key in a file parameter (create_company's `logo`), and the confirmation comes back with attachments: [{parameter, key}] saying which keys it is waiting for. The client uploads those files only once the person has said yes, and sends them under `uploads` on POST /ai/confirm."
+      }
+    },
+    {
+      "name": "Ask — a file attached to an earlier message",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"hello\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Send \"Ask — with a file attached\" first, then this one, with nothing attached. The file is the conversation's and not that message's, so the model is still told about it and may still name its key — which is the whole point: a logo arrives with one sentence and is used by the change asked for in the next. The answer carries attachmentKeys, the keys this chat has given out, so a client that has been restarted numbers the next file on from them rather than handing a new file an old key."
+      }
+    },
+    {
+      "name": "Ask — re-using a key (refused)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"and here is another\",\n  \"chatId\": \"{{chat_id}}\",\n  \"attachments\": [\n    {\n      \"key\": \"logo_1\",\n      \"name\": \"stamp.png\",\n      \"mime\": \"image/png\",\n      \"sizeBytes\": 99\n    }\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "A key already used in this chat for a different file. Answered 400: a key names one file per conversation, because the key is what the client is asked to upload after the person approves — a key that quietly changed hands would mean the file that goes up is not the file that was described. Clients number keys on; one that does not should hear about it."
+      }
+    },
+    {
+      "name": "Ask — retire several companies at once",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"delete the five test companies\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with one confirmation for `delete_companies`, naming them, not one per company. Answering it once retires the lot through POST /companies/bulk-delete, which sets isDeleted: true. The assistant has no tool that deletes a company for good."
+      }
+    },
+    {
+      "name": "Ask — edit a member's details",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"change Ahmed's phone to 01122334455\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with update_user, which is low risk: under `smart` it runs and is reported in `steps`, under `always` it asks first. It changes their own details only — role goes through change_user_role and the account lock through set_user_status, each with its own question, because 'update the user' covering a phone number and a promotion equally would ask the same bland thing for both."
+      }
+    },
+    {
+      "name": "Ask — promote a member",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"make Ahmed a manager\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with change_user_role, high risk, and the question names the role. You can only assign a role more junior than your own — the service refuses the rest — and the assistant also refuses to demote somebody who is not below you, which the service alone would allow because a demotion is not an escalation."
+      }
+    },
+    {
+      "name": "Ask — lock a member out (the reversible way)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"block Ahmed's account\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with set_user_status, high risk. The question says they stop being able to sign in, that nothing is erased, and that setting it back to active undoes it. This is what the model is told to offer when somebody asks to delete a user who is merely leaving."
+      }
+    },
+    {
+      "name": "Ask — delete a member (permanent)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"delete the user Ahmed\",\n  \"chatId\": \"{{chat_id}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with delete_user, high risk, and the question says plainly that it cannot be undone and offers blocking instead — a user has no retired state, so the row goes. Two things it refuses outright, after being approved: a target who is not strictly junior to the signed-in user, and the signed-in user's own account. Neither is a confirmation the person can say yes to; the step fails and says why."
+      }
+    },
+    {
+      "name": "Confirm — allow once",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"answer\": \"once\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "Runs the write and carries on from its result, so the turn still ends in words. The gate is asked again first: the grant may have gone away between the question and the answer. `approved: true` still works and means the same as `answer: \"once\"`."
+      }
+    },
+    {
+      "name": "Confirm — allow always",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"answer\": \"always\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "Runs the write and stops asking about that tool for this conversation. The allowance is remembered before the tool runs, so a write that then fails does not also lose the permission. Changing the mode clears every allowance, and DELETE /ai/chats/:id/allowances takes one back."
+      }
+    },
+    {
+      "name": "Confirm — allow once, with the uploaded file",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"answer\": \"once\",\n  \"uploads\": {\n    \"logo_1\": {\n      \"id\": \"68f0…\",\n      \"fileName\": \"logo.png\",\n      \"mimeType\": \"image/png\",\n      \"size\": 20481,\n      \"replicas\": []\n    }\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "`uploads` maps each key the confirmation asked for to the file record the app's own upload endpoint gave back. Only the keys the pending call asked about are read; anything else is ignored. A key the tool needs and the upload did not bring fails that step rather than writing the record without its file."
+      }
+    },
+    {
+      "name": "Confirm — no, leave it",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"answer\": \"reject\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "The tool never runs, and the model is told it was refused — which it is told not to retry."
+      }
+    },
+    {
+      "name": "Chats — the caller's conversations",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/chats?page=0&limit=20",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats"
+          ],
+          "query": [
+            {
+              "key": "page",
+              "value": "0"
+            },
+            {
+              "key": "limit",
+              "value": "20"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Chat — one conversation as the person sees it",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Chat — what the model saw (debugging)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}?include=all",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}"
+          ],
+          "query": [
+            {
+              "key": "include",
+              "value": "all"
+            }
+          ]
+        },
+        "description": "Adds the JSON envelopes the model emitted and the tool results it read."
+      }
+    },
+    {
+      "name": "Chat — rename",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Company questions\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Chat — withdraw a pending confirmation",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}/pending",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}",
+            "pending"
+          ]
+        },
+        "description": "For a client that closes the card rather than answering it. The pending write has to be cleared on this side too, or the next question would find it still open."
+      }
+    },
+    {
+      "name": "Chat — delete",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Policy — when this conversation asks",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}/confirm-policy",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}",
+            "confirm-policy"
+          ]
+        },
+        "description": "The mode in force for this conversation and what has been allowed always in it."
+      }
+    },
+    {
+      "name": "Policy — choose when to ask",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mode\": \"smart\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}/confirm-mode",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}",
+            "confirm-mode"
+          ]
+        },
+        "description": "always: every change waits. smart: high-risk changes wait (deleting, bulk, moving), the rest go ahead. never: nothing waits. A write whose tool declares no risk counts as high. Changing the mode clears the allowances granted under the old one."
+      }
+    },
+    {
+      "name": "Policy — ask me about this again",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"tool\": \"create_company\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/chats/{{chat_id}}/allowances",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "chats",
+            "{{chat_id}}",
+            "allowances"
+          ]
+        },
+        "description": "Takes back one `allow always`. With no body, takes back all of them. Without this, one tap is final for the life of the conversation."
+      }
+    }
+  ]
+}

@@ -53,10 +53,26 @@ const buildCompanyResponse = (company) => {
     logo: company.logo,
     createdBy: company.createdBy,
     isPrimary: company.isPrimary,
+    isDeleted: Boolean(company.isDeleted),
     index: company.index,
     createdAt: company.createdAt,
     updatedAt: company.updatedAt,
   };
+};
+
+/**
+ * The position a newly created company goes at: one past the last one.
+ *
+ * `index` is required and is the order companies are listed in. A client
+ * knows its own list and sends one; a caller that has no list — the
+ * assistant's `create_company`, a script — has to be able to ask for the next
+ * one rather than guess, because a duplicate or a gap shows up as a reordered
+ * list for everybody.
+ */
+exports.nextCompanyIndex = async () => {
+  const last = await Company.findOne().sort({ index: -1 }).select("index").lean();
+  const highest = Number.isFinite(last?.index) ? last.index : -1;
+  return highest + 1;
 };
 
 exports.createCompany = async (companyData, userId) => {
@@ -70,6 +86,15 @@ exports.createCompany = async (companyData, userId) => {
 exports.getCompanies = async (query = {}, userId, actor = null) => {
   const { page = 0, limit = 10, search } = query;
   const filter = {};
+
+  // `$ne: true` rather than `false`: every company that already exists was
+  // written before this field did, so the field is absent on all of them.
+  // A `false` match would exclude the lot.
+  //
+  // On `filter` rather than in `conditions`, so the count below is filtered
+  // the same way. A total that still counts retired companies offers pages
+  // that come back short.
+  filter.isDeleted = { $ne: true };
 
   if (search) {
     filter.title = { $regex: search, $options: "i" };
@@ -199,6 +224,18 @@ exports.updateCompany = async (id, updateData, userId, actor = null) => {
   // company to somebody else, or to itself.
   const { createdBy, _id, id: _ignoredId, ...safeData } = updateData || {};
 
+  // Retiring a company travels as an update, but it is not one. Somebody
+  // trusted to rename a company is not thereby trusted to take it out of
+  // circulation, so the flag is gated on delete — the same permission the
+  // DELETE route needs. Checked here because the client gating its own menu
+  // decides nothing: this is the check that holds.
+  const retiring =
+    Object.prototype.hasOwnProperty.call(safeData, "isDeleted") &&
+    Boolean(safeData.isDeleted) !== Boolean(existing.isDeleted);
+  if (retiring && !_mayReach(actor ?? { id: userId }, existing, "delete")) {
+    throw new ApiError("You do not have delete access to this company", 403);
+  }
+
   const company = await Company.findByIdAndUpdate(
     id,
     { ...safeData },
@@ -224,4 +261,88 @@ exports.deleteCompany = async (id, userId, actor = null) => {
 
   await Company.findByIdAndDelete(id);
   return buildCompanyResponse(existing);
+};
+
+/** How many companies one retire-many request may name. */
+const MAX_BULK_IDS = 200;
+exports.MAX_BULK_IDS = MAX_BULK_IDS;
+
+/**
+ * Retires several companies at once: `isDeleted: true`, nothing erased.
+ *
+ * Deliberately not a hard delete, and deliberately not built on
+ * `deleteCompany`. Retiring is what the application means by deleting a
+ * company — the row stops being listed and everything hanging off it stays
+ * reachable — and a caller asking for forty of them at once is the last
+ * caller who should be handed the irreversible version by accident.
+ *
+ * Partial by design. One id the caller may not touch does not cancel the
+ * other thirty-nine: the thirty-nine were asked for, they are each
+ * independently permitted, and refusing them teaches the caller to retry the
+ * whole thing, which is how a batch gets run twice. What each id did is
+ * reported back, so nothing is silently skipped.
+ *
+ * @returns {Promise<{deleted: Array, skipped: Array, requested: number}>}
+ *   `deleted` holds the companies retired by this call, `skipped` holds
+ *   `{id, reason}` for every id that was not — already retired, not found, or
+ *   not permitted.
+ */
+exports.softDeleteCompanies = async (ids, userId, actor = null) => {
+  const list = Array.isArray(ids) ? ids : [];
+  if (list.length === 0) {
+    throw new ApiError("ids is required and must name at least one company", 400);
+  }
+  if (list.length > MAX_BULK_IDS) {
+    throw new ApiError(
+      `Too many companies at once: ${list.length} named, ${MAX_BULK_IDS} is the most`,
+      400,
+    );
+  }
+
+  // Deduplicated first: the same id twice is one company, and reporting it
+  // twice would make a report of 41 for 40 companies.
+  const unique = [...new Set(list.map((id) => String(id ?? "").trim()))];
+
+  const deleted = [];
+  const skipped = [];
+  const currentActor = actor ?? { id: userId };
+
+  // Sequential on purpose. These are writes against rows a human is watching,
+  // and forty parallel updates buy nothing a person can perceive while making
+  // the failure modes much harder to read.
+  for (const id of unique) {
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      skipped.push({ id, reason: "not a company id" });
+      continue;
+    }
+
+    const existing = await Company.findById(id);
+    if (!existing) {
+      skipped.push({ id, reason: "not found" });
+      continue;
+    }
+
+    if (!_mayReach(currentActor, existing, "delete")) {
+      skipped.push({
+        id,
+        title: existing.title,
+        reason: "no delete access to this company",
+      });
+      continue;
+    }
+
+    if (existing.isDeleted === true) {
+      skipped.push({ id, title: existing.title, reason: "already deleted" });
+      continue;
+    }
+
+    const updated = await Company.findByIdAndUpdate(
+      id,
+      { isDeleted: true },
+      { new: true, runValidators: true },
+    );
+    deleted.push(buildCompanyResponse(updated));
+  }
+
+  return { deleted, skipped, requested: unique.length };
 };

@@ -108,8 +108,23 @@ const filesBoxRoute = require("./features/files_box/filesBoxRoute");
 // fetch from, and the worker that publishes scheduled posts whether or not a
 // client is open.
 const socialMediaRoute = require("./features/social_media/socialMediaRoute");
+// Accounting & Financial Management: the double-entry ledger, employee
+// finance, payroll, receivables, payables and treasury. One router on the
+// existing /api/v1 prefix; there is no separate accounting server.
+const accountingRoute = require("./features/accounting/accountingRoute");
+// Human Resources: employment contracts, employee paperwork with expiry,
+// recruitment and the public careers site. Leave and payroll are NOT here —
+// they already live under /accounting, and HR reads them rather than
+// keeping a second copy. See docs in features/hr.
+const hrRoute = require("./features/hr/hrRoute");
+const hrPublicRoute = require("./features/hr/hrPublicRoute");
 const socialPublicRoute = require("./features/social_media/socialPublicRoute");
 const socialScheduler = require("./features/social_media/socialScheduler");
+// AI Assistant: one message in, one answer out. The tool catalogue, the model
+// round trips and the conversation all live on this side, so a client asks a
+// question in a sentence and never learns what it took to answer it. Which
+// model answers is `AI_PROVIDER` in config.env; see core/ai_agent.
+const aiAssistantRoute = require("./features/ai_assistant/aiAssistantRoute");
 
 const ApiError = require("./utils/apiError");
 const globalError = require("./middlewares/errorMiddleware");
@@ -174,8 +189,31 @@ app.use("/api/v1/files-box", filesBoxRoute);
 // because its caller is Instagram's or TikTok's fetcher, which has no session:
 // the signed link is the credential. It must never sit behind the user token
 // middleware, and nothing behind that middleware may reach it.
+// Accounting. Every endpoint derives the company from the authenticated user
+// and refuses a companyId sent in a request, because in accounting that is
+// the difference between reading your own books and reading somebody else's.
+app.use("/api/v1/accounting", accountingRoute);
+
+// Human Resources. Same rule as accounting: the company comes from the
+// authenticated user, never from the request. /hr/me is the one ungated
+// route and it answers only for the caller.
+app.use("/api/v1/hr", hrRoute);
+// The public careers site, mounted twice from one router: at /careers for
+// the pages a candidate opens and under the existing /api/v1/public prefix
+// for the same data as JSON — the arrangement /api/v1/public/time-reports
+// already uses. It must never sit behind the user token middleware: its
+// callers have no session, and the slug in the path is the only thing it
+// resolves. Everything it serves is public by construction.
+app.use("/careers", hrPublicRoute);
+app.use("/api/v1/public/careers", hrPublicRoute);
+
 app.use("/api/v1/social", socialMediaRoute);
 app.use("/api/v1/social-public", socialPublicRoute);
+
+// AI Assistant. Every route is behind the user token and carries the caller's
+// own grants, because the assistant may reach exactly what the signed-in user
+// may reach — a tool closes over that actor and nothing is read from the body.
+app.use("/api/v1/ai", aiAssistantRoute);
 
 app.use((req, res, next) =>
   next(new ApiError(`Can't find this route: ${req.originalUrl}`, 400)),

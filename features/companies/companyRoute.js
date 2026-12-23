@@ -4,6 +4,7 @@ const companyService = require("./companyService");
 const {
   validateCompanyCreate,
   validateCompanyUpdate,
+  validateCompanyBulkDelete,
 } = require("./companyValidator");
 const {
   validatorMiddleware,
@@ -107,7 +108,45 @@ router.put(
   }
 );
 
-// Delete company
+// Retire several companies at once.
+//
+// Mounted before "/:id" has nothing to do with it — the paths do not collide —
+// but POST rather than DELETE does: a DELETE carrying a body is permitted and
+// widely mishandled, and the list of ids is the whole request. The name says
+// what it does, so nobody reads this as the hard delete below.
+router.post(
+  "/bulk-delete",
+  gate("company", "delete"),
+  validateCompanyBulkDelete,
+  validatorMiddleware,
+  async (req, res, next) => {
+    try {
+      const result = await companyService.softDeleteCompanies(
+        req.body.ids,
+        req.userId,
+        actorOf(req),
+      );
+
+      // 200 even when nothing was retired. Every id is answered for, in
+      // `skipped`, and a status code cannot say "37 of 40" — a client that
+      // branched on the code would still have to read the body to learn
+      // which 3, so the code says only that the request was understood.
+      res.status(200).json({
+        success: true,
+        data: result,
+        message:
+          result.deleted.length === result.requested
+            ? `${result.deleted.length} companies deleted successfully`
+            : `${result.deleted.length} of ${result.requested} companies deleted`,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// Delete company — permanently. Not what the assistant uses: see
+// softDeleteCompanies, which retires instead.
 router.delete("/:id", async (req, res, next) => {
   try {
     await companyService.deleteCompany(
