@@ -112,6 +112,12 @@ class FileService {
     hash.update(buffer);
     const sha256 = hash.digest("hex");
 
+    // `path` is what a client fetches the bytes through, so what belongs in
+    // it is the proxy URL, not the Telegram file path. A row filed with
+    // `photos/file_272.jpg` in it reads back as a file nothing can open:
+    // every client in the app does the equivalent of `get(replica.path)`.
+    // Nothing is lost by holding the URL — the Telegram path is its `path=`
+    // parameter, and the file id is in `connectionInfo` beside it.
     const replica = {
       sourceType: FileSourceType.TELEGRAM,
       path: telegramPath || telegramFileId || "",

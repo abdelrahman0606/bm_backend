@@ -23,6 +23,14 @@ const companySchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // Retired rather than removed. Departments, projects and the grants in
+    // users point at a company by id; deleting the row would leave all of
+    // them pointing at nothing, and an audit trail that stops dead is no
+    // trail. Named as the canvas models name it.
+    isDeleted: {
+      type: Boolean,
+      default: false,
+    },
     index: {
       type: Number,
       required: true,

@@ -37,6 +37,17 @@ const EVENT_TYPES = Object.freeze({
    * `SocialEventAction.fromName` is the authority on the action vocabulary.
    */
   SOCIAL_MEDIA: "social_media",
+  /**
+   * Accounting & Financial Management.
+   *
+   * One type for the feature, with the change named in the event's `action`
+   * (`entry.posted`, `entry.reversed`, `period.closed`, `payroll.approved`,
+   * `invoice.paid`...), the same shape Device Control, Gmail and Social Media
+   * use. The action vocabulary is also what the accounting audit trail
+   * records (`features/accounting/accountingConstants.js` AUDIT_ACTIONS), so
+   * the live feed and the audit trail read alike.
+   */
+  ACCOUNTING: "accounting",
 });
 
 module.exports = { EVENT_TYPES };

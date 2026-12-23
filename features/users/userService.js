@@ -3,6 +3,7 @@ const ApiError = require("../../utils/apiError");
 const {
   sanitizeUserWrite,
   assertMemberWriteAllowed,
+  assertMayOutrank,
 } = require("../../core/access/userWriteGuard");
 const engine = require("../../core/access/permissionEngine");
 const {
@@ -169,11 +170,25 @@ exports.updateUser = async (id, updateData, actor = null) => {
   if (actor) {
     // Read the stored user first: the escalation checks compare the payload
     // against what is already there, and the 404 is owed either way.
-    const current = await User.findById(id).select("role permissions");
+    const current = await User.findById(id).select("role permissions status");
     if (!current) {
       throw new ApiError("User not found", 404);
     }
     assertMemberWriteAllowed(actor, id, "update");
+
+    // This endpoint takes a whole user object, `status` included, so it is a
+    // fourth way to lock somebody out — and the one nobody would think to
+    // guard, because it is called "update". Rank is asked only when the
+    // status is actually changing: re-sending the stored one is what every
+    // ordinary edit does, and refusing that would stop a manager correcting
+    // an admin's phone number.
+    if (safeUpdateData.status !== undefined && safeUpdateData.status !== null) {
+      const next = String(safeUpdateData.status).trim();
+      if (next !== String(current.status ?? "").trim()) {
+        assertMayOutrank(actor, current, "change the account status of");
+      }
+    }
+
     payload = sanitizeUserWrite(actor, safeUpdateData, { current });
   }
 
@@ -194,8 +209,17 @@ exports.updateUser = async (id, updateData, actor = null) => {
 };
 
 exports.deleteUser = async (id, actor = null) => {
+  // Read before removing, so the rank check has a role to judge. It also
+  // means a request for somebody who is not there gets its 404 without a
+  // write being attempted at all.
+  const existing = await User.findById(id).select("role");
+  if (!existing) {
+    throw new ApiError("User not found", 404);
+  }
+
   if (actor) {
     assertMemberWriteAllowed(actor, id, "delete");
+    assertMayOutrank(actor, existing, "delete");
   }
 
   const user = await User.findByIdAndDelete(id);
@@ -221,9 +245,26 @@ exports.verifyUserEmail = async (id) => {
   return buildUserResponse(user);
 };
 
-exports.updateUserStatus = async (id, status) => {
+/**
+ * Locks an account or lets it back in.
+ *
+ * `actor` is optional for the same reason it is elsewhere in this file —
+ * internal callers pass none — but a request that came from a person must
+ * pass theirs. Without it this was the widest of the four doors: no scope and
+ * no rank, so any authenticated caller could block a master.
+ */
+exports.updateUserStatus = async (id, status, actor = null) => {
   if (typeof status !== "string" || !status.trim()) {
     throw new ApiError("Invalid status", 400);
+  }
+
+  if (actor) {
+    const existing = await User.findById(id).select("role");
+    if (!existing) {
+      throw new ApiError("User not found", 404);
+    }
+    assertMemberWriteAllowed(actor, id, "update");
+    assertMayOutrank(actor, existing, "change the account status of");
   }
 
   const user = await User.findByIdAndUpdate(
@@ -248,7 +289,17 @@ exports.updateUserRole = async (id, role, actor = null) => {
     // The dedicated role endpoint is the shortest path to escalation, so it
     // carries the same ceiling as the generic update: strictly more junior
     // than the actor, and only on a member they may write to.
+    const existing = await User.findById(id).select("role");
+    if (!existing) {
+      throw new ApiError("User not found", 404);
+    }
     assertMemberWriteAllowed(actor, id, "update");
+
+    // Two different questions, and only the first was being asked. "May you
+    // hand out this role" does not cover "may you take somebody's away":
+    // demoting a master to junior assigns a role any manager may assign, so
+    // canAssignRole waves it through.
+    assertMayOutrank(actor, existing, "change the role of");
     if (!engine.canAssignRole(actor, role)) {
       throw new ApiError(`You may not assign the role "${role.trim()}"`, 403);
     }

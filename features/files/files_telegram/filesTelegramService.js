@@ -24,10 +24,71 @@ const mimeMap = {
   mkv: "video/x-matroska",
 };
 
-// Get MIME type from extension
+// Get MIME type from extension.
+//
+// `getFileExtension` returns null for a name with no dot in it, and this used
+// to call `.toLowerCase()` on that — a 500 on a file called "scan", reported
+// to whoever uploaded it as the upload failing.
 function getMimeType(ext) {
-  ext = ext.toLowerCase();
-  return mimeMap[ext] || "application/octet-stream";
+  if (!ext) return "application/octet-stream";
+  return mimeMap[String(ext).toLowerCase()] || "application/octet-stream";
+}
+
+// Whether Telegram will take this as a photo at all.
+//
+// `sendPhoto` accepts images and rejects everything else, so a PDF sent that
+// way comes back as `IMAGE_PROCESS_FAILED` and the upload is a 500 — which is
+// what an employment document is: a scan, usually a PDF. Anything that is not
+// a known image goes as a document instead, which is also how
+// `uploadFileDirectly` in this same file has always decided it.
+function mustSendAsDocument(extension) {
+  return (
+    shouldSendAsDocument(extension) ||
+    !mimeMap[String(extension || "").toLowerCase()]
+  );
+}
+
+// The scope a file hangs off, read out of a multipart body.
+//
+// Sent either as JSON under `scope`, or flattened by the form encoder into
+// `scope[company]` keys — `fileController.uploadFile` reads both and so does
+// this. `category` and `entityId` are what these handlers took before the
+// model had a scope at all; they are folded in rather than dropped, so a
+// client still on them keeps its file tied to something.
+function scopeFromBody(body = {}) {
+  let scope = {};
+
+  if (body.scope) {
+    try {
+      scope =
+        typeof body.scope === "string"
+          ? JSON.parse(body.scope)
+          : { ...body.scope };
+    } catch (e) {
+      scope = {};
+    }
+  } else {
+    for (const key of Object.keys(body)) {
+      const match = key.match(/^scope\[(.*?)\]$/);
+      if (match && match[1]) scope[match[1]] = body[key];
+    }
+  }
+
+  if (body.category && scope.category === undefined) {
+    scope.category = body.category;
+  }
+  if (body.entityId && scope.entity === undefined) {
+    scope.entity = body.entityId;
+  }
+
+  // The field is a Map of String: a number or an object in it is a cast error
+  // at save time, which reaches the caller as a 500 saying nothing.
+  for (const [key, value] of Object.entries(scope)) {
+    if (value === null || value === undefined) delete scope[key];
+    else scope[key] = String(value);
+  }
+
+  return scope;
 }
 
 // Resolve upload file name using body-provided file_name when available
@@ -242,7 +303,7 @@ exports.uploadFileDirectly = async (file, id, withDatabase, scope = {}) => {
       getMimeType(getFileExtension(finalFileName)),
       id,
       scope,
-      telegramResponseData.path || telegramResponseData.url,
+      telegramResponseData.url || telegramResponseData.path,
       telegramResponseData.fileId,
       telegramResponseData.size,
       { width: telegramResponseData.width, height: telegramResponseData.height }
@@ -316,7 +377,7 @@ exports.uploadPhoto = asyncHandler(async (req, res) => {
 
   const uploadSource = fileName || photoNetworkUrl;
   const extension = getFileExtension(uploadSource);
-  const useDocumentUpload = shouldSendAsDocument(extension);
+  const useDocumentUpload = mustSendAsDocument(extension);
 
   // Upload photo or document to Telegram
   let result;
@@ -410,9 +471,13 @@ exports.uploadPhoto = asyncHandler(async (req, res) => {
       finalFileName,
       getMimeType(getFileExtension(finalFileName)),
       id,
-      category,
-      entityId,
-      telegramResponseData.path || telegramResponseData.url,
+      // Ten arguments went into a nine-parameter function here: the Telegram
+      // file id landed in `size` and the size in `customMetadata`, so the
+      // database refused the cast and every `withDatabase: true` upload was a
+      // 500 — images included. `category` and `entityId` became `scope` when
+      // the model grew one, and these three callers were never moved over.
+      scopeFromBody(req.body),
+      telegramResponseData.url || telegramResponseData.path,
       telegramResponseData.fileId,
       telegramResponseData.size,
       { width: telegramResponseData.width, height: telegramResponseData.height }
@@ -875,9 +940,13 @@ exports.uploadVideo = asyncHandler(async (req, res) => {
       finalFileName,
       getMimeType(getFileExtension(finalFileName)),
       id,
-      category,
-      entityId,
-      telegramResponseData.path || telegramResponseData.url,
+      // Ten arguments went into a nine-parameter function here: the Telegram
+      // file id landed in `size` and the size in `customMetadata`, so the
+      // database refused the cast and every `withDatabase: true` upload was a
+      // 500 — images included. `category` and `entityId` became `scope` when
+      // the model grew one, and these three callers were never moved over.
+      scopeFromBody(req.body),
+      telegramResponseData.url || telegramResponseData.path,
       video.file_id,
       telegramResponseData.size,
       { width: telegramResponseData.width, height: telegramResponseData.height, duration: telegramResponseData.duration }
@@ -1002,9 +1071,13 @@ exports.uploadDocument = asyncHandler(async (req, res) => {
       finalFileName,
       getMimeType(getFileExtension(finalFileName)),
       id,
-      category,
-      entityId,
-      telegramResponseData.path || telegramResponseData.url,
+      // Ten arguments went into a nine-parameter function here: the Telegram
+      // file id landed in `size` and the size in `customMetadata`, so the
+      // database refused the cast and every `withDatabase: true` upload was a
+      // 500 — images included. `category` and `entityId` became `scope` when
+      // the model grew one, and these three callers were never moved over.
+      scopeFromBody(req.body),
+      telegramResponseData.url || telegramResponseData.path,
       telegramResponseData.fileId,
       telegramResponseData.size,
       {}

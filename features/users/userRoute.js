@@ -168,7 +168,11 @@ router.patch("/:id/verify-email", async (req, res, next) => {
 router.patch("/:id/status", async (req, res, next) => {
   try {
     const { status } = req.body;
-    const user = await userService.updateUserStatus(req.params.id, status);
+    const user = await userService.updateUserStatus(
+      req.params.id,
+      status,
+      actorOf(req),
+    );
     res.status(200).json({
       success: true,
       data: user,

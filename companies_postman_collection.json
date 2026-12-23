@@ -180,6 +180,45 @@
           ]
         }
       }
+    },
+    {
+      "name": "Bulk Delete Companies (soft)",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{bearer_token}}",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ids\": [\n    \"68f0000000000000000000a1\",\n    \"68f0000000000000000000a2\"\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/companies/bulk-delete",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "companies",
+            "bulk-delete"
+          ]
+        },
+        "description": "Retires up to 200 companies in one call: each gets isDeleted: true, none is removed. Every id is checked against this caller's reach on its own, so one company they cannot touch does not cancel the rest. Always answers 200 with { deleted, skipped, requested }: `skipped` says which were left and why (already gone, out of reach, not a real id), so a partial result is readable rather than an error. DELETE /companies/:id is the permanent one and is not what the assistant uses."
+      }
     }
   ],
   "variable": [

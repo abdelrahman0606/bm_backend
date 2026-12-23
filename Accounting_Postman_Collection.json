@@ -1,0 +1,2803 @@
+{
+  "info": {
+    "_postman_id": "a7c1f4e2-3b56-4d8a-9e1f-0c2b5d7a9e31",
+    "name": "Accounting — setup, payroll, sales and spending",
+    "description": "The BM accounting module: getting a company from `configured: false` to a working chart of accounts, then running payroll.\n\n## How to use it\n\n1. Set `baseUrl` to your server, and either run **0 · Sign in** or paste a token into `bearer_token`.\n2. Run the folder **1 · Setup** top to bottom. Nothing in it touches the ledger.\n3. Run **2 · Payroll — compute and read** to compute a run and check what it came to. Still nothing in the ledger.\n4. Only when you mean it, set `allowLedgerWrites` to the string `true` and use **3 · Payroll — approve, post, pay, reverse**.\n\n5. Run **5 · Sales** to create a customer, bill them, and collect it; **6 · Spending** for suppliers, bills and expenses; **7 · Reports** to read what it all came to. The posting and payment steps in 5 and 6 are guarded by `allowLedgerWrites` like the payroll ones.\n\n## What the server decides, and the client does not\n\nNo request here sends a pay figure. The client says which period and which people; every amount is computed server-side from each employee's own salary, working week, branch holidays, approved leave, approved overtime and outstanding loans.\n\nThe only numbers that travel outward are `absentDays` — because BM's attendance records a check-in and no check-out, so an absence has to be asserted by a person — and `suppliedAmounts`, for salary components the company declared as having no formula.\n\n## The company is taken from your token\n\nA `companyId` in a body or a query string is never read. In accounting that is not a convenience; it is the difference between seeing your own books and seeing somebody else's.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0 · Sign in",
+      "description": "Gets a token and stores it in `bearer_token`, so nothing else in this collection needs a token pasted into it. Skip this folder if you already have one.",
+      "item": [
+        {
+          "name": "Log in (captures the token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"logged in\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "var body = pm.response.json();",
+                  "if (body && body.data && body.data.token) {",
+                  "  pm.collectionVariables.set(\"bearer_token\", body.data.token);",
+                  "  console.log(\"bearer_token set\");",
+                  "} else {",
+                  "  console.warn(\"No token in the response; set bearer_token by hand.\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "The company is derived from this token on every accounting call. A `companyId` in a body or a query string is never read, so the account you log in as decides whose books you see."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "1 · Setup (run this folder in order)",
+      "description": "The sequence that turns `configured: false` into a working module.\n\nRun the folder top to bottom — the requests depend on each other. Nothing here posts to the ledger, so it is safe to run whole.",
+      "item": [
+        {
+          "name": "1. Is accounting configured?",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the dashboard answers\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "var data = pm.response.json().data || {};",
+                  "if (data.configured === false) {",
+                  "  console.log(\"Not configured yet — run step 2 next.\");",
+                  "} else {",
+                  "  console.log(\"Already configured; steps 2 and 3 will return 409.\");",
+                  "}",
+                  "pm.collectionVariables.set(\"wasConfigured\", String(data.configured === true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "dashboard"
+              ]
+            },
+            "description": "Answers rather than refusing when nothing is set up yet, because this is the screen somebody lands on first. `configured: false` means there is no settings document for the company on your token.\n\nEvery endpoint that *posts* refuses with 409 instead — a 409 and not a 404 because the company exists and the request was fine; what is missing is a decision somebody has to make."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Configure accounting",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"configured, or already was\", function () {",
+                  "  pm.expect([201, 200, 409]).to.include(pm.response.code);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 409) {",
+                  "  console.log(\"Already configured — carry on to step 3.\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"baseCurrency\": \"{{baseCurrency}}\",\n  \"currencyPrecision\": 2,\n  \"fiscalYearStartMonth\": 1,\n  \"fiscalYearStartDay\": 1,\n  \"periodLength\": \"monthly\",\n  \"legalName\": \"Your company's registered name\",\n  \"taxIdentifier\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `accountingSettings:create`.\n\n`baseCurrency` has no default and is not inferred from a locale or a country: guessing a company's reporting currency would be guessing at every figure in the system afterwards. `currencyPrecision` is 2 unless you say otherwise, `periodLength` is `monthly` or `quarterly`, and `fiscalYearStartDay` is capped at 28 so no fiscal year can start on a date that does not exist in February.\n\nReturns 409 if the company is already configured — use PUT /accounting/settings to change it instead."
+          },
+          "response": []
+        },
+        {
+          "name": "3. Install the default chart of accounts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"chart installed, or already there\", function () {",
+                  "  pm.expect([201, 200, 409]).to.include(pm.response.code);",
+                  "});",
+                  "",
+                  "if (pm.response.code < 300) {",
+                  "  var accounts = pm.response.json().data || [];",
+                  "  console.log(\"Installed \" + accounts.length + \" accounts.\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/accounts/seed-default-chart",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "accounts",
+                "seed-default-chart"
+              ]
+            },
+            "description": "Needs `chartOfAccounts:create`. No body.\n\nInstalls a standard chart *and* fills in `settings.defaultAccounts` — which is what the rest of the module posts through. Without those mappings a payroll run, a loan payout and an invoice all refuse with a 409 naming the setting they wanted.\n\nReturns 409 if a chart already exists; it will not install a second one."
+          },
+          "response": []
+        },
+        {
+          "name": "4. Check the accounts payroll needs are mapped",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var data = pm.response.json().data || {};",
+                  "var mapped = data.defaultAccounts || {};",
+                  "",
+                  "pm.test(\"salaryExpense is mapped\", function () {",
+                  "  pm.expect(mapped.salaryExpense, 'salaryExpense').to.be.ok;",
+                  "});",
+                  "pm.test(\"salaryPayable is mapped\", function () {",
+                  "  pm.expect(mapped.salaryPayable, 'salaryPayable').to.be.ok;",
+                  "});",
+                  "",
+                  "var policy = data.payrollPolicy || {};",
+                  "if (policy.roundNetToWholeUnit) {",
+                  "  pm.test(\"roundingDifference is mapped, because the net is rounded\", function () {",
+                  "    pm.expect(mapped.roundingDifference).to.be.ok;",
+                  "  });",
+                  "}",
+                  "",
+                  "var optional = [",
+                  "  \"allowanceExpense\", \"overtimeExpense\", \"taxPayable\",",
+                  "  \"employeeLoans\", \"employeeAdvances\", \"roundingDifference\"",
+                  "];",
+                  "var missing = optional.filter(function (key) { return !mapped[key]; });",
+                  "if (missing.length) {",
+                  "  console.log(\"Not mapped (these fall back): \" + missing.join(\", \"));",
+                  "}",
+                  "",
+                  "pm.collectionVariables.set(\"currencyPrecision\",",
+                  "  String(data.currencyPrecision === undefined ? 2 : data.currencyPrecision));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "settings"
+              ]
+            },
+            "description": "Payroll needs `salaryExpense` and `salaryPayable` at minimum, or `POST /payroll-runs` refuses with a 409 naming the one it wanted. The other six fall back to those two, so a company that has mapped nothing else can still run payroll — the accrual entry still balances, it is just less itemised.\n\nOne exception: if `payrollPolicy.roundNetToWholeUnit` is on, `roundingDifference` is required. Rounding creates a real difference that has to land somewhere, and without an account the entry would not balance.\n\nTo set them by hand: PUT /accounting/settings with a `defaultAccounts` object of account ids."
+          },
+          "response": []
+        },
+        {
+          "name": "5. Create a fiscal year",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"fiscal year created\", function () {",
+                  "  pm.expect([201, 200, 409]).to.include(pm.response.code);",
+                  "});",
+                  "",
+                  "if (pm.response.code < 300) {",
+                  "  var year = pm.response.json().data || {};",
+                  "  var id = year.id || year._id;",
+                  "  if (id) pm.collectionVariables.set(\"fiscalYearId\", id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/fiscal-years",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "fiscal-years"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"startYear\": 2026\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `financialPeriod:create`. The year starts on the month and day you set in step 2.\n\nCaptures `fiscalYearId` for the next request."
+          },
+          "response": []
+        },
+        {
+          "name": "6. Generate its periods",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"periods generated\", function () {",
+                  "  pm.expect([201, 200, 409]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/fiscal-years/{{fiscalYearId}}/generate-periods",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "fiscal-years",
+                "{{fiscalYearId}}",
+                "generate-periods"
+              ]
+            },
+            "description": "Creates the twelve monthly (or four quarterly) periods. Nothing can be posted into a date with no open period, so payroll needs the period covering its pay date to exist and be open."
+          },
+          "response": []
+        },
+        {
+          "name": "7. Confirm it is configured",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"configured\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var data = pm.response.json().data || {};",
+                  "  pm.expect(data.configured, 'configured').to.not.equal(false);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "dashboard"
+              ]
+            },
+            "description": "The same call as step 1. It should now carry real figures."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 · Payroll — compute and read",
+      "description": "Computing a run and reading what it came to. Nothing in this folder touches the ledger, so it is safe to run whole.\n\nA run is created **and computed** in one request, so there is never a draft that exists but says nothing.",
+      "item": [
+        {
+          "name": "Run payroll for a period",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"run computed\", function () {",
+                  "  pm.expect([201, 200]).to.include(pm.response.code);",
+                  "});",
+                  "",
+                  "if (pm.response.code >= 300) { return; }",
+                  "",
+                  "var run = pm.response.json().data || {};",
+                  "var id = run.id || run._id;",
+                  "if (id) pm.collectionVariables.set(\"payrollRunId\", id);",
+                  "",
+                  "console.log(\"Run \" + (run.number || id) +",
+                  "  \": \" + run.employeeCount + \" employee(s), net \" + run.totalNet);",
+                  "",
+                  "var excluded = run.excluded || [];",
+                  "if (excluded.length) {",
+                  "  console.log(\"Left out of this run (\" + excluded.length + \"):\");",
+                  "  excluded.forEach(function (one) {",
+                  "    console.log(\"  \" + (one.name || one.employeeNumber || one.userId) +",
+                  "      \" — \" + one.reason + (one.detail ? \" (\" + one.detail + \")\" : \"\"));",
+                  "  });",
+                  "}",
+                  "",
+                  "// A run that could pay nobody is the one worth noticing.",
+                  "pm.test(\"somebody is in this run\", function () {",
+                  "  pm.expect(run.employeeCount, 'employeeCount').to.be.above(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"periodFrom\": \"{{periodFrom}}\",\n  \"periodTo\": \"{{periodTo}}\",\n  \"payDate\": \"{{periodTo}}\",\n  \"frequency\": \"monthly\",\n  \"currency\": \"{{baseCurrency}}\",\n  \"title\": \"\",\n  \"note\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payroll:create`.\n\n**No pay figure is sent.** You say which period and which population; every amount is computed on the server from each employee's own salary, working week, branch holidays, approved leave, approved overtime and outstanding loans.\n\nTwo optional maps carry the only numbers the client can supply, and neither is a pay figure:\n\n- `absentDays`: `{ \"<userId>\": \"2\" }`. BM's attendance holds a check-in and no check-out, so an absence cannot be derived from it. A run starts from nobody absent unless you say otherwise.\n- `suppliedAmounts`: `{ \"<userId>\": { \"<componentId>\": \"1750\" } }`, for components declared `formulaFree`. One with no formula has no amount the server can derive; without a figure the line stays at zero and the payslip carries a warning naming it.\n\nAdd `branchId` or `departmentId` to narrow the population. One currency per run: an employee paid in another is excluded with `currencyMismatch`, never converted.\n\nA second open run for the same period, currency and population is refused with 409 — two drafts for March in SAR would both look authoritative, and whichever posted second would pay everybody twice."
+          },
+          "response": []
+        },
+        {
+          "name": "List runs",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs?limit=25&skip=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "25"
+                },
+                {
+                  "key": "skip",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Newest pay date first. Add `status` (draft, approved, posted, paid, cancelled, reversed) or `from` / `to` to filter."
+          },
+          "response": []
+        },
+        {
+          "name": "Get the run",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}"
+              ]
+            },
+            "description": "Carries the policy it was computed under, frozen onto it. Read it from here rather than from today's settings: a company that changes its proration basis in July must not change what a March payslip says it was computed under."
+          },
+          "response": []
+        },
+        {
+          "name": "List its payslips",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"payslips returned\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "var data = pm.response.json().data || {};",
+                  "var slips = data.items || [];",
+                  "var precision = Number(pm.collectionVariables.get('currencyPrecision') || 2);",
+                  "",
+                  "if (slips.length) {",
+                  "  var first = slips[0];",
+                  "  pm.collectionVariables.set(\"payslipId\", first.id || first._id);",
+                  "  pm.collectionVariables.set(\"employeeUserId\",",
+                  "    typeof first.userId === 'object' ? (first.userId.id || first.userId._id) : first.userId);",
+                  "}",
+                  "",
+                  "// Lines are positive and their kind says which way they pull.",
+                  "// Rounding is the one exception: its name does not say which way",
+                  "// it went, so it carries a sign.",
+                  "var DEDUCTS = [",
+                  "  \"deduction\", \"absence\", \"unpaidLeave\",",
+                  "  \"loanRecovery\", \"advanceRecovery\", \"tax\"",
+                  "];",
+                  "",
+                  "function netFromLines(slip) {",
+                  "  return (slip.lines || []).reduce(function (total, line) {",
+                  "    var amount = Number(line.amount);",
+                  "    if (line.kind === \"employerContribution\") return total;",
+                  "    if (line.kind === \"rounding\") return total + amount;",
+                  "    return DEDUCTS.indexOf(line.kind) === -1",
+                  "      ? total + amount",
+                  "      : total - amount;",
+                  "  }, 0);",
+                  "}",
+                  "",
+                  "slips.forEach(function (slip) {",
+                  "  var who = slip.employeeName || slip.employeeNumber || slip.userId;",
+                  "",
+                  "  pm.test(who + \": the lines account for the stated net\", function () {",
+                  "    var derived = netFromLines(slip);",
+                  "    pm.expect(derived).to.be.closeTo(",
+                  "      Number(slip.netPay), Math.pow(10, -precision) / 2",
+                  "    );",
+                  "  });",
+                  "",
+                  "  pm.test(who + \": the net is not negative\", function () {",
+                  "    pm.expect(Number(slip.netPay)).to.be.at.least(0);",
+                  "  });",
+                  "",
+                  "  (slip.warnings || []).forEach(function (warning) {",
+                  "    console.warn(who + \": \" + warning);",
+                  "  });",
+                  "});",
+                  "",
+                  "// The run's own total should be the slips added up.",
+                  "if (slips.length && data.run) {",
+                  "  pm.test(\"the run total is the slips added up\", function () {",
+                  "    var sum = slips.reduce(function (t, s) { return t + Number(s.netPay); }, 0);",
+                  "    pm.expect(sum).to.be.closeTo(",
+                  "      Number(data.run.totalNet), Math.pow(10, -precision) / 2",
+                  "    );",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/payslips?limit=500&skip=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "payslips"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "500"
+                },
+                {
+                  "key": "skip",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Answers `{ run, items }`, so the slips and the run they belong to arrive together.\n\nThe test here re-adds each slip's lines and checks they account for its stated net. That is not a second calculation of the pay — the server's figure stands either way — it asks whether the lines being shown explain the net being shown. It should never fail: the backend refuses to save a run whose slips do not add up."
+          },
+          "response": []
+        },
+        {
+          "name": "Get one payslip",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payslips/{{payslipId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payslips",
+                "{{payslipId}}"
+              ]
+            },
+            "description": "The frozen record of one employee's pay for one period. Every line, rate and day count is copied onto it, so a later salary change cannot alter it.\n\n`attendance` says how the period counted for *this* employee — their working week, their branch's holidays, their own dates of employment. Note that paid leave is inside `payableDays`: it is never treated as an absence."
+          },
+          "response": []
+        },
+        {
+          "name": "One employee's pay history",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/employees/{{employeeUserId}}/payslips?limit=24&skip=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "employees",
+                "{{employeeUserId}}",
+                "payslips"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "24"
+                },
+                {
+                  "key": "skip",
+                  "value": "0"
+                }
+              ]
+            },
+            "description": "Newest period first."
+          },
+          "response": []
+        },
+        {
+          "name": "Recompute the draft",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/recompute",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "recompute"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"absentDays\": {},\n  \"suppliedAmounts\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payroll:update`. Recomputes against today's data — a salary recorded since, a leave request approved since, an absence corrected since.\n\nOnly a draft can be recomputed. The figures somebody approved have to be the figures that post, so an approved run refuses with 409."
+          },
+          "response": []
+        },
+        {
+          "name": "Leave one employee out (and put them back)",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/employees",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "employees"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{employeeUserId}}\",\n  \"excluded\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payroll:update`. Recomputes either way, because the totals are no longer the totals.\n\nSend `excluded: false` to put them back. They appear in the run's `excluded` list with reason `excludedByOperator` — the one reason that can be undone, because it is the only one somebody chose."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3 · Payroll — approve, post, pay, reverse (guarded)",
+      "description": "Everything here changes the ledger or the run's standing, so each request is **blocked** until you set the collection variable `allowLedgerWrites` to the string `true`. That way running the whole collection cannot accrue, pay or reverse a real payroll by accident.\n\nThe sequence is draft → approved → posted → paid, and each action belongs to one step of it. `posted` is the one-way door: from there the ledger answers for the run, so a mistake is corrected by reversing the entry and running the period again — never by editing.",
+      "item": [
+        {
+          "name": "Approve",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request approves a payroll run. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"approved\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().data.status).to.eql('approved');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "approve"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"Checked against the headcount report\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payrollApproval:update` — a different resource from `payroll`, so that the person who computes a payroll need not be the only person convinced by it.\n\nRefuses a run with no payslips, and refuses one where anybody's net is negative, naming them."
+          },
+          "response": []
+        },
+        {
+          "name": "Post to the ledger",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request posts a payroll run to the ledger and cannot be undone by editing. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"posted\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "var data = pm.response.json().data || {};",
+                  "var run = data.run || data;",
+                  "if (data.replayed) {",
+                  "  console.log(\"Already posted — the original entry was returned.\");",
+                  "}",
+                  "if (data.entry) {",
+                  "  console.log(\"Journal entry \" + (data.entry.number || data.entry.id));",
+                  "  pm.collectionVariables.set(\"journalEntryId\", data.entry.id || data.entry._id);",
+                  "}",
+                  "pm.test(\"the run is in the ledger\", function () {",
+                  "  pm.expect(['posted', 'paid']).to.include(run.status);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/post",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "post"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"memo\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payrollApproval:update`. **This is the one-way door.**\n\nPosts the accrual entry: expense debited, what each employee is owed credited, and every deduction that is somebody else's money — tax, a loan installment — credited to the account that holds it. The employer's own contributions are a cost and a liability both, and never part of anybody's pay.\n\nIdempotent: the operation is claimed before anything is written, so a retry returns the entry already made rather than paying the month twice. The message says which happened.\n\nIn the same transaction it stamps the leave and overtime records the run consumed and writes every recovery onto its loan, so a record cannot be paid by two runs."
+          },
+          "response": []
+        },
+        {
+          "name": "Record as paid",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request records a payroll as paid and posts a second entry. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"paid\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "var data = pm.response.json().data || {};",
+                  "if (data.replayed) {",
+                  "  console.log(\"Already paid — the original entry was returned.\");",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/pay",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "pay"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paidFrom\": \"bank\",\n  \"paidOn\": \"{{periodTo}}\",\n  \"memo\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payrollApproval:update`. `paidFrom` is `bank` or `cash`.\n\nA **second** entry, not an edit of the first: the accrual recognised the cost and the liability, and this clears the liability against cash or a bank. A company that accrues in March and pays in April has two dates, and the ledger has to show both.\n\nIdempotent, like posting."
+          },
+          "response": []
+        },
+        {
+          "name": "Reverse a posted run",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request reverses a posted payroll run. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"reversed\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().data.status).to.eql('reversed');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/reverse",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "reverse"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Say why — this is required\",\n  \"date\": \"{{periodTo}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payrollApproval:delete`. The reason is **required**, because both entries stay in the ledger for good and the reversal has to say what it was for.\n\nReleases the leave and overtime the run consumed and gives the recoveries back to the loans, so a corrected run can count them again: an employee whose March payroll was reversed did not repay their loan in March.\n\nOnly a **posted** run can be reversed. Once paid, the money has gone and a reversal would not bring it back — that is a correcting entry of its own."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel an unposted run",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request discards a payroll run and its payslips. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payroll-runs/{{payrollRunId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payroll-runs",
+                "{{payrollRunId}}",
+                "cancel"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Started with the wrong period\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Needs `payroll:delete`. Discards a draft or an approved run and its payslips.\n\nNothing has reached the ledger, so nothing is reversed. A posted run refuses with 409 and tells you to reverse its entry instead."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4 · Payroll policy (optional)",
+      "description": "How the company wants pay prorated, absence charged and tax worked out. Every one of these has a safe default, so this folder is optional.",
+      "item": [
+        {
+          "name": "Read the current policy",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "settings"
+              ]
+            },
+            "description": "`payrollPolicy` carries the whole thing. It is snapshotted onto each run when the run is created, so changing it here does not alter a payroll that already exists."
+          },
+          "response": []
+        },
+        {
+          "name": "Set the proration and absence rules",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"payrollPolicy\": {\n    \"prorationBasis\": \"scheduledWorkingDays\",\n    \"fixedDivisor\": 30,\n    \"deductAbsence\": true,\n    \"absenceDeductionMultiplier\": 1,\n    \"deductUnpaidLeave\": true,\n    \"roundingMode\": \"HALF_UP\",\n    \"roundNetToWholeUnit\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "`prorationBasis` is one of:\n\n- `scheduledWorkingDays` — the employee's own working week. Different employees get different divisors in the same month, which is the point: there is no universal working-day formula.\n- `calendarDays` — every day of the period.\n- `fixedDivisor` — always `fixedDivisor` days, whatever the month holds.\n\n`absenceDeductionMultiplier` above 1 is punitive. Proration already withholds an absent day's pay, so the extra line charges only the part **above** 1× — two absent days at ×2 withhold two days and charge one more, not four.\n\n`roundNetToWholeUnit` requires a `roundingDifference` default account, or creating a run refuses with a 409 naming the setting."
+          },
+          "response": []
+        },
+        {
+          "name": "Set the tax rule",
+          "event": [],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"payrollPolicy\": {\n    \"tax\": {\n      \"mode\": \"brackets\",\n      \"flatPercent\": \"0\",\n      \"bracketPeriod\": \"annual\",\n      \"periodsPerYear\": 12,\n      \"basis\": \"taxableGross\",\n      \"brackets\": [\n        {\n          \"upTo\": \"60000\",\n          \"percent\": \"0\"\n        },\n        {\n          \"upTo\": \"150000\",\n          \"percent\": \"10\"\n        },\n        {\n          \"upTo\": null,\n          \"percent\": \"20\"\n        }\n      ]\n    }\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "`mode` is `none` (the default), `flatPercent` or `brackets`.\n\n**The default is `none` on purpose.** A tax rate is a matter of law in each jurisdiction, and a non-zero default would be this application deciding one.\n\nA bracket's `upTo: null` is the top band. With `bracketPeriod: \"annual\"` the table is scaled by `periodsPerYear` and the result apportioned back, so the example here charges 500 a month on 10 000 a month (120 000 a year, of which 60 000 is taxed at 10%) and 2 250 on 20 000 a month. With `perRun` the table is read as stated and not scaled at all.\n\n`basis` defaults to `taxableGross` — the narrower base, because taxing earnings a company marked non-taxable would overcharge the employee.\n\nAn individual employee's `taxRateOverride` beats all of this, and `isTaxExempt` beats that."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5 · Sales — customers, invoices, receipts",
+      "description": "What the company bills, and what it collects.\n\nRun it in order. Nothing touches the ledger until the **post** and **receipt** steps, which are guarded by `allowLedgerWrites` like the payroll ones.\n\nThe arithmetic is the server's: a line is a quantity, a price, a discount rate and a tax rate, and the net, the tax and the total are worked out from them. A total sent by a client is ignored.",
+      "item": [
+        {
+          "name": "1. Find a revenue account to bill against",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the chart answers\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "var accounts = pm.response.json().data || [];",
+                  "var revenue = accounts.find(function (a) {",
+                  "  return a.isPostable && a.isActive && (a.type === 'revenue' || a.type === 'otherRevenue');",
+                  "});",
+                  "var expense = accounts.find(function (a) {",
+                  "  return a.isPostable && a.isActive && (a.type === 'operatingExpense' || a.type === 'otherExpense' || a.type === 'costOfSales');",
+                  "});",
+                  "",
+                  "if (revenue) pm.collectionVariables.set('revenueAccountId', revenue.id);",
+                  "if (expense) pm.collectionVariables.set('expenseAccountId', expense.id);",
+                  "",
+                  "pm.test(\"there is something to bill against\", function () {",
+                  "  pm.expect(revenue, 'no postable revenue account — seed the default chart first').to.not.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/accounts?limit=500",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "accounts"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "500"
+                }
+              ]
+            },
+            "description": "Picks the first postable revenue account out of the company's own chart and remembers it. No account code is hardcoded anywhere in this module, so the collection does not hardcode one either."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Create a customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"saved\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "var data = pm.response.json().data;",
+                  "pm.collectionVariables.set('customerId', data.id);",
+                  "pm.test(\"the terms were kept\", function () {",
+                  "  pm.expect(data.paymentTermsDays).to.eql(30);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "customers"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Nile Trading Co.\",\n  \"legalName\": \"Nile Trading Company LLC\",\n  \"email\": \"accounts@nile-trading.example\",\n  \"phone\": \"+20 100 000 0000\",\n  \"taxIdentifier\": \"100-200-300\",\n  \"paymentTermsDays\": 30,\n  \"notes\": \"Created by the accounting collection\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "`kind` is bound by the route: posting to `/customers` records a customer. A party who is also a supplier is created with `kind: \"both\"`, which both lists then show."
+          },
+          "response": []
+        },
+        {
+          "name": "3. Draft an invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"drafted\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "var data = pm.response.json().data;",
+                  "pm.collectionVariables.set('invoiceId', data.id);",
+                  "pm.collectionVariables.set('invoiceNumber', data.number);",
+                  "",
+                  "pm.test(\"the server did the arithmetic\", function () {",
+                  "  pm.expect(data.status).to.eql('draft');",
+                  "  pm.expect(data.subtotal).to.eql('3300.00');",
+                  "  pm.expect(data.taxTotal).to.eql('462.00');",
+                  "  pm.expect(data.total).to.eql('3762.00');",
+                  "});",
+                  "",
+                  "pm.test(\"the due date came from the customer's terms\", function () {",
+                  "  var issued = new Date(data.date);",
+                  "  var due = new Date(data.dueDate);",
+                  "  pm.expect(Math.round((due - issued) / 86400000)).to.eql(30);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/invoices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "invoices"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"partnerId\": \"{{customerId}}\",\n  \"reference\": \"PO-2026-0041\",\n  \"taxMode\": \"exclusive\",\n  \"lines\": [\n    {\n      \"accountId\": \"{{revenueAccountId}}\",\n      \"description\": \"Consulting, March\",\n      \"quantity\": \"10\",\n      \"unitPrice\": \"150\",\n      \"taxPercent\": \"14\"\n    },\n    {\n      \"accountId\": \"{{revenueAccountId}}\",\n      \"description\": \"Licence, annual\",\n      \"quantity\": \"1\",\n      \"unitPrice\": \"2000\",\n      \"discountPercent\": \"10\",\n      \"taxPercent\": \"14\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "A draft is not in the books: it can be edited and deleted, and no receivables figure counts it.\n\nThe due date is not given here, so it is proposed from the customer's payment terms — 30 days. The discount comes off before the tax: the second line is 2 000 less 10 %, taxed at 14 % on the 1 800."
+          },
+          "response": []
+        },
+        {
+          "name": "4. Post it to the ledger",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request puts an invoice in the ledger. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"it is in the books\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var data = pm.response.json().data;",
+                  "  pm.expect(data.status).to.eql('open');",
+                  "  pm.expect(data.journalEntryId).to.not.be.null;",
+                  "  pm.expect(data.amountDue).to.eql(data.total);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/invoices/{{invoiceId}}/post",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "invoices",
+                "{{invoiceId}}",
+                "post"
+              ]
+            },
+            "description": "Debits receivables for the total and credits the revenue accounts and the sales tax account. From here the invoice is immutable: a correction is a reversal and a new invoice.\n\nIdempotent on the invoice's own id — posting twice returns the same entry rather than billing twice."
+          },
+          "response": []
+        },
+        {
+          "name": "5. Read it back with its journal entry",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the entry is there and it balances\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var payload = pm.response.json().data;",
+                  "  pm.expect(payload.entries.length).to.be.at.least(1);",
+                  "  var entry = payload.entries[0];",
+                  "  pm.expect(entry.totalDebit).to.eql(entry.totalCredit);",
+                  "  pm.expect(entry.source.type).to.eql('invoice');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/invoices/{{invoiceId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "invoices",
+                "{{invoiceId}}"
+              ]
+            },
+            "description": "The document and every entry it produced, which is the link between an operational document and its accounting records."
+          },
+          "response": []
+        },
+        {
+          "name": "6. What is still open for this customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the invoice is listed as open\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var open = pm.response.json().data || [];",
+                  "  pm.expect(open.map(function (d) { return d.id; })).to.include(pm.collectionVariables.get('invoiceId'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/customers/{{customerId}}/open-documents?direction=received",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "customers",
+                "{{customerId}}",
+                "open-documents"
+              ],
+              "query": [
+                {
+                  "key": "direction",
+                  "value": "received"
+                }
+              ]
+            },
+            "description": "What a receipt form offers, so nobody has to remember invoice numbers. Oldest due date first."
+          },
+          "response": []
+        },
+        {
+          "name": "7. Record a part payment against it",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request records money received and moves an invoice's balance. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"recorded\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "var data = pm.response.json().data;",
+                  "pm.collectionVariables.set('paymentId', data.id);",
+                  "pm.test(\"nothing was left on account\", function () {",
+                  "  pm.expect(data.unallocated).to.eql('0.00');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direction\": \"received\",\n  \"partnerId\": \"{{customerId}}\",\n  \"amount\": \"1762.00\",\n  \"settledVia\": \"bank\",\n  \"reference\": \"Transfer 884120\",\n  \"allocations\": [\n    {\n      \"documentId\": \"{{invoiceId}}\",\n      \"amount\": \"1762.00\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Debits the bank and credits receivables, and allocates the money to the invoice — which is what takes it to `partiallyPaid`.\n\nAllocating more than is owed is refused with the figures. Settling a document in a currency other than its own is refused outright, because doing it properly means recognising an exchange gain or loss."
+          },
+          "response": []
+        },
+        {
+          "name": "8. The invoice is now partially paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the balance moved by exactly the payment\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var document = pm.response.json().data.document;",
+                  "  pm.expect(document.status).to.eql('partiallyPaid');",
+                  "  pm.expect(document.amountPaid).to.eql('1762.00');",
+                  "  pm.expect(document.amountDue).to.eql('2000.00');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/invoices/{{invoiceId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "invoices",
+                "{{invoiceId}}"
+              ]
+            },
+            "description": "`amountPaid` and `status` are derived from the payments allocated to it. There is no path that sets either by hand."
+          },
+          "response": []
+        },
+        {
+          "name": "9. Settle the rest",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request records money received and closes an invoice. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"recorded\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direction\": \"received\",\n  \"partnerId\": \"{{customerId}}\",\n  \"amount\": \"2000.00\",\n  \"settledVia\": \"bank\",\n  \"allocations\": [\n    {\n      \"documentId\": \"{{invoiceId}}\",\n      \"amount\": \"2000.00\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Takes the invoice to `paid`. The exact amount matters: a document a cent short stays `partiallyPaid` and keeps appearing in the ageing report, because somebody has to decide whether to write the cent off."
+          },
+          "response": []
+        },
+        {
+          "name": "10. Statement of account",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the customer owes nothing now\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var statement = pm.response.json().data;",
+                  "  pm.expect(statement.asCustomer.outstanding).to.eql('0.00');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/customers/{{customerId}}/statement",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "customers",
+                "{{customerId}}",
+                "statement"
+              ]
+            },
+            "description": "Read from the documents every time, never from a stored balance — which is the usual way a customer ledger ends up disagreeing with the receivable account it is supposed to reconcile with."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6 · Spending — suppliers, bills, expenses",
+      "description": "What the company owes, and what it has already spent.\n\nThe line between the two is not cosmetic. A **bill** is a debt: it has a due date, it sits in payables, and \"what do we owe?\" counts it. An **expense** is money that has already left cash or the bank and has nothing left to settle. Recording one as the other overstates the company's debts or its cash.",
+      "item": [
+        {
+          "name": "1. Create a supplier",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"saved\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "pm.collectionVariables.set('supplierId', pm.response.json().data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/suppliers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "suppliers"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Delta Office Supplies\",\n  \"email\": \"sales@delta-supplies.example\",\n  \"paymentTermsDays\": 14\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Posting to `/suppliers` records a supplier. It needs the `supplier` resource, which a company can grant separately from `customer`."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Enter their bill",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"drafted\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});",
+                  "var data = pm.response.json().data;",
+                  "pm.collectionVariables.set('billId', data.id);",
+                  "pm.test(\"the figures are the server's\", function () {",
+                  "  pm.expect(data.subtotal).to.eql('860.00');",
+                  "  pm.expect(data.taxTotal).to.eql('120.40');",
+                  "  pm.expect(data.total).to.eql('980.40');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/bills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "bills"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"partnerId\": \"{{supplierId}}\",\n  \"reference\": \"Their invoice 7781\",\n  \"lines\": [\n    {\n      \"accountId\": \"{{expenseAccountId}}\",\n      \"description\": \"Office supplies, March\",\n      \"quantity\": \"1\",\n      \"unitPrice\": \"860\",\n      \"taxPercent\": \"14\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "The mirror image of an invoice: the expense accounts and the recoverable tax are debited and payables is credited. Same arithmetic, same immutability, same reversal rule."
+          },
+          "response": []
+        },
+        {
+          "name": "3. Post the bill",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request puts a supplier bill in the ledger. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"it is in the books\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().data.status).to.eql('open');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/bills/{{billId}}/post",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "bills",
+                "{{billId}}",
+                "post"
+              ]
+            },
+            "description": "Needs `expenseApproval:update` — a different resource from `expense`, so the person who records a cost is not by design the only person who has to be convinced by it."
+          },
+          "response": []
+        },
+        {
+          "name": "4. Pay it",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request pays a supplier and moves a bill's balance. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"paid\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/payments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "payments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direction\": \"paid\",\n  \"partnerId\": \"{{supplierId}}\",\n  \"amount\": \"980.40\",\n  \"settledVia\": \"bank\",\n  \"allocations\": [\n    {\n      \"documentId\": \"{{billId}}\",\n      \"amount\": \"980.40\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Debits payables and credits the bank. The same document and the same rules as a receipt, with the direction reversed."
+          },
+          "response": []
+        },
+        {
+          "name": "5. Record an expense already paid in cash",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.variables.get(\"allowLedgerWrites\") !== \"true\") {",
+                  "  throw new Error(",
+                  "    \"Blocked: this request records an expense and posts it to the ledger. \" +",
+                  "    \"Set the collection variable allowLedgerWrites to the string true if you mean to.\"",
+                  "  );",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"recorded and posted\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  var data = pm.response.json().data;",
+                  "  pm.expect(data.status).to.eql('posted');",
+                  "  pm.expect(data.journalEntryId).to.not.be.null;",
+                  "  pm.collectionVariables.set('expenseId', data.id);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/expenses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "expenses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paidFrom\": \"cash\",\n  \"reference\": \"Receipt 1192\",\n  \"post\": true,\n  \"lines\": [\n    {\n      \"accountId\": \"{{expenseAccountId}}\",\n      \"description\": \"Courier, same-day\",\n      \"quantity\": \"1\",\n      \"unitPrice\": \"180\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "`post: true` records and posts in one step, which is the ordinary case for money that has already gone: the cost is charged to its account and cash is credited.\n\nAnything a supplier will be paid for *later* is a bill, not an expense."
+          },
+          "response": []
+        },
+        {
+          "name": "6. What the company still owes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the report reconciles\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var report = pm.response.json().data;",
+                  "  if (report.reconciled !== null) {",
+                  "    pm.expect(report.reconciled, 'payables differ from the control account by ' + report.reconciliationDifference).to.be.true;",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/reports/payables-aging",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "reports",
+                "payables-aging"
+              ]
+            },
+            "description": "By supplier and by how overdue it is. The report reconciles itself against the payables control account and reports the difference rather than hiding it — a difference means something posted to payables outside the bill flow."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "7 · Reports — what it all came to",
+      "description": "Every figure here is read from posted journal entries, so the profit and loss, the trial balance and the overview cannot disagree with each other.",
+      "item": [
+        {
+          "name": "Profit and loss",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the statement adds up\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var s = pm.response.json().data;",
+                  "  var revenue = Number(s.revenue.total);",
+                  "  var expenses = Number(s.totalExpenses);",
+                  "  var net = Number(s.netProfit);",
+                  "  pm.expect(Math.abs(revenue + Number(s.otherRevenue.total) - expenses - net)).to.be.below(0.011);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/reports/profit-and-loss?from={{periodFrom}}&to={{periodTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "reports",
+                "profit-and-loss"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "{{periodFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{periodTo}}"
+                }
+              ]
+            },
+            "description": "Revenue, less cost of sales, gives gross profit; less operating expenses, operating profit; plus other income and less other expense, the net result. Each section carries its own accounts so a number can be opened rather than believed."
+          },
+          "response": []
+        },
+        {
+          "name": "Balance sheet",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"it balances\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var sheet = pm.response.json().data;",
+                  "  pm.expect(sheet.balanced, 'off by ' + sheet.difference).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/reports/balance-sheet?asAt={{periodTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "reports",
+                "balance-sheet"
+              ],
+              "query": [
+                {
+                  "key": "asAt",
+                  "value": "{{periodTo}}"
+                }
+              ]
+            },
+            "description": "`currentEarnings` is the part that catches people out: the current year's profit has not been moved into retained earnings yet, so equity as stored does not balance the sheet on its own. It is shown as its own line rather than quietly folded in."
+          },
+          "response": []
+        },
+        {
+          "name": "Receivables ageing",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the report answers\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().data.bucketNames).to.eql(['current', '1-30', '31-60', '61-90', '91+']);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/reports/receivables-aging?buckets=30,60,90",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "reports",
+                "receivables-aging"
+              ],
+              "query": [
+                {
+                  "key": "buckets",
+                  "value": "30,60,90"
+                }
+              ]
+            },
+            "description": "Who owes what, and since when, by bucket. Amounts are translated at the rate each document posted at — the same rate the ledger used — so the total is comparable with the receivable account's balance."
+          },
+          "response": []
+        },
+        {
+          "name": "Business overview",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"the overview answers\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  var data = pm.response.json().data;",
+                  "  pm.expect(data.performance).to.have.property('netProfit');",
+                  "  pm.expect(data.money).to.have.property('receivables');",
+                  "  pm.expect(data.counts).to.have.property('overdueInvoices');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{bearer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/accounting/reports/overview?from={{periodFrom}}&to={{periodTo}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "accounting",
+                "reports",
+                "overview"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "{{periodFrom}}"
+                },
+                {
+                  "key": "to",
+                  "value": "{{periodTo}}"
+                }
+              ]
+            },
+            "description": "One call behind the analytics screen: performance for the window, the money position, what is overdue on both sides, the month-by-month trend, and the parties the most was billed to and by.\n\nOne endpoint rather than six on purpose — the figures are read together and have to agree with each other."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://192.168.1.102:7070",
+      "type": "string"
+    },
+    {
+      "key": "bearer_token",
+      "value": "YOUR_BEARER_TOKEN",
+      "type": "string"
+    },
+    {
+      "key": "email",
+      "value": "you@example.com",
+      "type": "string"
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "baseCurrency",
+      "value": "SAR",
+      "type": "string"
+    },
+    {
+      "key": "periodFrom",
+      "value": "2026-11-01",
+      "type": "string"
+    },
+    {
+      "key": "periodTo",
+      "value": "2026-11-30",
+      "type": "string"
+    },
+    {
+      "key": "allowLedgerWrites",
+      "value": "false",
+      "type": "string"
+    },
+    {
+      "key": "currencyPrecision",
+      "value": "2",
+      "type": "string"
+    },
+    {
+      "key": "fiscalYearId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "payrollRunId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "payslipId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "employeeUserId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "journalEntryId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "wasConfigured",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "revenueAccountId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "expenseAccountId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "customerId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "supplierId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "invoiceId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "invoiceNumber",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "billId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "expenseId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "paymentId",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}
