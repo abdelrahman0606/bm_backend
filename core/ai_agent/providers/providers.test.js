@@ -393,3 +393,72 @@ test("a deployment can register a provider this repository does not know", (t) =
 
   assert.equal(factory.getProvider().name, "house_model");
 });
+
+/**
+ * What a deployment is told when the assistant was never configured.
+ *
+ * A server with no AI block at all boots and serves everything else — that is
+ * deliberate — and answers the assistant's own endpoints with a 503 saying
+ * what is missing. The sentence is the whole of what whoever deployed it has
+ * to go on, so it says which variable, and whether anybody chose the provider
+ * it is talking about.
+ */
+test("an unconfigured deployment is told the provider was defaulted", () => {
+  const { getProvider, resetProvider } = require("./providerFactory");
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("AI_")) delete process.env[key];
+  }
+  resetProvider();
+
+  try {
+    assert.throws(
+      () => getProvider(),
+      (error) => {
+        // The variable to set.
+        assert.match(error.message, /AI_SERVICE_BASE_URL/);
+        // And that nobody asked for this provider: without this it reads as a
+        // bug in the code rather than a gap in config.env.
+        assert.match(error.message, /AI_PROVIDER is not set either/);
+        assert.match(error.message, /defaulted to "bm_ai"/);
+        assert.match(error.message, /bm_ai, openai, scripted/);
+        return true;
+      },
+    );
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AI_")) delete process.env[key];
+    }
+    Object.assign(process.env, saved);
+    resetProvider();
+  }
+});
+
+test("a provider somebody did choose is reported on its own terms", () => {
+  // No second sentence here: they picked openai, so being told what openai
+  // needs is the whole answer, and a paragraph about defaults would be noise.
+  const { getProvider, resetProvider } = require("./providerFactory");
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("AI_")) delete process.env[key];
+  }
+  process.env.AI_PROVIDER = "openai";
+  resetProvider();
+
+  try {
+    assert.throws(
+      () => getProvider(),
+      (error) => {
+        assert.match(error.message, /AI_OPENAI_BASE_URL/);
+        assert.doesNotMatch(error.message, /defaulted/);
+        return true;
+      },
+    );
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AI_")) delete process.env[key];
+    }
+    Object.assign(process.env, saved);
+    resetProvider();
+  }
+});

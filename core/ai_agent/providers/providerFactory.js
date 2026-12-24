@@ -159,7 +159,24 @@ const getProvider = () => {
     );
   }
 
-  _cached = build();
+  try {
+    _cached = build();
+  } catch (error) {
+    // Say whether anybody actually chose this provider.
+    //
+    // A deployment with no AI block at all falls back to the default one and
+    // is then told to set a variable for a provider it never picked — which
+    // reads as a bug in the code rather than as a gap in config.env, and
+    // sends whoever is deploying it looking in the wrong place.
+    if (_text("AI_PROVIDER", null) === null) {
+      throw new Error(
+        `${error.message} AI_PROVIDER is not set either, so it defaulted to ` +
+          `"${DEFAULT_PROVIDER}". Set both, or set AI_PROVIDER to one of: ` +
+          `${availableProviders().join(", ")}.`,
+      );
+    }
+    throw error;
+  }
   _cachedName = name;
   return _cached;
 };
