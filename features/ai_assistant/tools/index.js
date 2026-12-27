@@ -1,9 +1,14 @@
 const { ToolRegistry } = require("../../../core/ai_agent/toolRegistry");
 const { buildAppTools } = require("./appTools");
+const { buildAttendanceTools } = require("./attendanceTools");
 const { buildCompanyTools } = require("./companyTools");
 const { buildHrTools } = require("./hrTools");
+const { buildInvitationTools } = require("./invitationTools");
+const { buildMemoryTools } = require("./memoryTools");
 const { buildNavigationTools } = require("./navigationTools");
+const { buildScheduleTools } = require("./scheduleTools");
 const { buildUserTools } = require("./userTools");
+const { buildWhatsappTools } = require("./whatsappTools");
 
 /**
  * Everything the assistant can do, assembled in one place.
@@ -24,6 +29,11 @@ const { buildUserTools } = require("./userTools");
  * @param {object} context
  * @param {string} context.userId  The authenticated user's id.
  * @param {object} context.actor   The permission engine's actor for them.
+ * @param {string} [context.authorization]  Their `Authorization` header, for a
+ *   tool whose work is done by another service that must know who is asking.
+ * @param {string} [context.timeZone]  Theirs, for reading "at nine".
+ * @param {string} [context.companyId]  The company they have open.
+ * @param {string} [context.platform]  What they are on: "android", "windows"...
  */
 const buildToolRegistry = (context) => {
   if (!context || !context.userId || !context.actor) {
@@ -34,7 +44,12 @@ const buildToolRegistry = (context) => {
     .registerAll(buildAppTools(context))
     .registerAll(buildCompanyTools(context))
     .registerAll(buildUserTools(context))
+    .registerAll(buildInvitationTools(context))
+    .registerAll(buildAttendanceTools(context))
     .registerAll(buildHrTools(context))
+    .registerAll(buildWhatsappTools(context))
+    .registerAll(buildScheduleTools(context))
+    .registerAll(buildMemoryTools(context))
     .registerAll(buildNavigationTools(context));
 };
 

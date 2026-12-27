@@ -18,16 +18,37 @@ const CATEGORY = "companies";
 
 /**
  * A company as the model is shown it: the fields someone would ask about,
- * and the id it needs to act on it. The logo and the audit stamps are left
- * out — they cost context and answer nothing.
+ * and the id it needs to act on it.
+ *
+ * The logo is reported as a yes or a no and never as itself. A file record
+ * carries replicas, a checksum and a storage path — nothing the model can use
+ * and nothing it can say out loud — but *whether there is one* decides what
+ * it answers when somebody asks for the logo, and it had no way to know.
+ * `get_company_logo` is how the picture itself reaches the screen.
  */
 const _brief = (company) => ({
   id: String(company.id || company._id),
   title: company.title,
   ...(company.description ? { description: company.description } : {}),
   is_primary: Boolean(company.isPrimary),
+  has_logo: Boolean(_logoOf(company)),
   created_at: company.createdAt,
 });
+
+/**
+ * The company's logo as a file record, or null.
+ *
+ * A company saved before the field existed has no `logo` at all, and one
+ * whose logo was removed has `{}` — both mean there is no picture, and only
+ * a record with something to fetch by counts as one.
+ */
+const _logoOf = (company) => {
+  const logo = company?.logo;
+  if (!logo || typeof logo !== "object") return null;
+  const hasSomething =
+    Boolean(logo.id) || Boolean(logo.fileName) || (Array.isArray(logo.replicas) && logo.replicas.length > 0);
+  return hasSomething ? logo : null;
+};
 
 /**
  * Whether the caller may do `action` to companies at all.
@@ -44,8 +65,11 @@ const listCompanies = ({ userId, actor }) =>
     name: "list_companies",
     category: CATEGORY,
     description:
-      "List the companies the signed-in user can see. Use this to answer " +
-      '"what companies do we have" and to find a company id by name.',
+      "List the companies the signed-in user can see. Use this only to answer " +
+      '"what companies do we have". ' +
+      "Do NOT use it to find one company by name — find_company_by_name and " +
+      "get_company_logo both take a name and search for it themselves. " +
+      "Listing everything to pick one out is the slow way round.",
     parameters: [
       {
         name: "search",
@@ -95,8 +119,9 @@ const findCompanyByName = ({ userId, actor }) =>
     name: "find_company_by_name",
     category: CATEGORY,
     description:
-      "Find a company by its exact or near name, when the user named it and " +
-      "you need its id.",
+      "Find a company by name — a word or two of it is enough, in any order. " +
+      "Returns the company's details in full, so there is no need to call " +
+      "get_company afterwards: answer from what this gives you.",
     parameters: [
       {
         name: "name",
@@ -127,18 +152,45 @@ const findCompanyByName = ({ userId, actor }) =>
         });
       }
 
+      // Best first: the search ranks what it matched, so the row somebody
+      // actually named comes before one that merely mentions it.
+      const [best, next] = result.companies;
+      const named = (company) => String(company.title).trim().toLowerCase();
+      const asked = String(name).trim().toLowerCase();
+
+      // One row, or one that is plainly the one: answer with it, in full.
+      // Making the model call get_company next would cost a round trip to
+      // learn what this already knows — and a round trip is seconds, not
+      // milliseconds, because it is a question put to a model.
+      const decisive =
+        result.companies.length === 1 || (named(best) === asked && named(next) !== asked);
+
+      if (decisive) {
+        return ToolOutcome.success({
+          summary: best.title,
+          data: {
+            found: true,
+            searched_for: name,
+            company: _brief(best),
+            ...(result.companies.length > 1
+              ? {
+                  also_matched: result.companies.slice(1, 4).map((c) => c.title),
+                  hint:
+                    "Others matched the words, but this one is the name they " +
+                    "said. Use it unless they say otherwise.",
+                }
+              : {}),
+          },
+        });
+      }
+
       return ToolOutcome.success({
-        summary:
-          result.companies.length === 1
-            ? result.companies[0].title
-            : `${result.companies.length} companies match "${name}"`,
+        summary: `${result.companies.length} companies match "${name}"`,
         data: {
           found: true,
           searched_for: name,
           matches: result.companies.map(_brief),
-          ...(result.companies.length > 1
-            ? { hint: "Several matched. Ask the user which one they mean." }
-            : {}),
+          hint: "Several matched and none is plainly the one. Ask which they mean.",
         },
       });
     },
@@ -153,7 +205,9 @@ const getCompany = ({ userId, actor }) =>
       {
         name: "id",
         required: true,
-        description: "The company id. Look it up with find_company_by_name first.",
+        description:
+          "The company id. If you only have a name, call find_company_by_name " +
+          "instead of this — it searches by name and returns the same details.",
       },
     ],
     gate: _gate(actor, "view"),
@@ -163,6 +217,127 @@ const getCompany = ({ userId, actor }) =>
       return ToolOutcome.success({
         summary: company.title,
         data: { company: _brief(company) },
+      });
+    },
+  });
+
+/**
+ * The company's logo, as a picture on the screen.
+ *
+ * The model gets a yes or a no and the file's name; the client gets the
+ * record it needs to fetch the image. Those go down different channels on
+ * purpose — see `ToolOutcome`.
+ *
+ * It takes a name as readily as an id, because "show me Acme's logo" is one
+ * request and should not cost two round trips to the model to answer: looking
+ * the name up here is a database query, and asking the model to look it up
+ * first is a question put to a service across the network.
+ */
+const getCompanyLogo = ({ userId, actor }) =>
+  defineTool({
+    name: "get_company_logo",
+    category: CATEGORY,
+    description:
+      "Show the user a company's logo. Takes the company id, or its name if " +
+      'you do not have the id. Use this for "show me the logo", "what is ' +
+      'their logo" and anything else that asks to see it — the picture is ' +
+      'put on the screen for them, so say something short like "here it is" ' +
+      'in "reply" and do not describe the image, which you cannot see.',
+    parameters: [
+      {
+        name: "id",
+        description: "The company id, if you have it.",
+      },
+      {
+        name: "name",
+        description: "The company name, if you do not have the id.",
+      },
+    ],
+    gate: _gate(actor, "view"),
+    deniedReason: "The signed-in user cannot view companies.",
+    handler: async (call) => {
+      const id = call.getString("id");
+      const name = call.getString("name");
+
+      if (!id && !name) {
+        return ToolOutcome.failure("Give either the company id or its name.");
+      }
+
+      let company = null;
+      if (id) {
+        company = await companyService.getCompanyById(id, userId, actor);
+      } else {
+        const result = await companyService.getCompanies(
+          { page: 0, limit: 5, search: name },
+          userId,
+          actor,
+        );
+        if (result.companies.length === 0) {
+          return ToolOutcome.success({
+            summary: `No company matching "${name}"`,
+            data: {
+              found: false,
+              searched_for: name,
+              hint: "No company by that name. Offer to list the companies instead.",
+            },
+          });
+        }
+        // The list comes back best-first, so the first row is the one meant
+        // — unless two of them are equally good a match, which is a question
+        // for the user and not a guess for this.
+        if (result.companies.length > 1) {
+          const [first, second] = result.companies;
+          if (String(first.title).toLowerCase() !== String(name).toLowerCase() &&
+              String(second.title).toLowerCase() !== String(name).toLowerCase()) {
+            return ToolOutcome.success({
+              summary: `${result.companies.length} companies match "${name}"`,
+              data: {
+                found: true,
+                searched_for: name,
+                matches: result.companies.map(_brief),
+                hint: "Several matched. Ask the user which one they mean.",
+              },
+            });
+          }
+        }
+        [company] = result.companies;
+      }
+
+      const logo = _logoOf(company);
+      const title = company.title;
+
+      if (!logo) {
+        return ToolOutcome.success({
+          summary: `${title} has no logo`,
+          data: {
+            company: { id: String(company.id || company._id), title },
+            has_logo: false,
+            hint: "There is no logo. Say so, and offer to set one if they attach a picture.",
+          },
+        });
+      }
+
+      return ToolOutcome.success({
+        summary: `${title} — ${logo.fileName || "logo"}`,
+        // What the model is told: that there is one, and what it is called.
+        // Not the record — see the note on `show` in ToolOutcome.
+        data: {
+          company: { id: String(company.id || company._id), title },
+          has_logo: true,
+          file_name: logo.fileName || null,
+          mime: logo.mimeType || null,
+          hint: "The picture is on the user's screen already. Do not describe it.",
+        },
+        // What the client is given: the record itself, so it can fetch and
+        // render the image the same way every other screen in the app does.
+        show: {
+          files: [
+            {
+              ...logo,
+              shownFor: { type: "company", id: String(company.id || company._id), title },
+            },
+          ],
+        },
       });
     },
   });
@@ -281,7 +456,9 @@ const updateCompany = ({ userId, actor }) =>
       {
         name: "id",
         required: true,
-        description: "The company id. Look it up with find_company_by_name first.",
+        description:
+          "The company id. If you only have a name, call find_company_by_name " +
+          "instead of this — it searches by name and returns the same details.",
       },
       { name: "title", description: "The new name." },
       { name: "description", description: "The new description." },
@@ -504,6 +681,7 @@ const buildCompanyTools = (context) => [
   listCompanies(context),
   findCompanyByName(context),
   getCompany(context),
+  getCompanyLogo(context),
   countCompanies(context),
   createCompany(context),
   updateCompany(context),

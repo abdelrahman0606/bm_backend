@@ -91,7 +91,8 @@ test("the model is told an earlier file may already have been used", () => {
 test("rule 14 points at the section by its new name", () => {
   const prompt = promptWith([{ key: "file_1", name: "logo.png" }]);
   assert.match(prompt, /copied exactly from "Files the user has attached in this conversation"/);
-  assert.match(prompt, /several\n    messages ago is still usable by key/);
+  // The wrapping is the prompt's, so the assertion does not depend on it.
+  assert.match(prompt, /several\s+messages ago is still usable by key/);
 });
 
 test("a chat with no files says nothing about files", () => {

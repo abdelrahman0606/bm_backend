@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 
 const { buildToolRegistry } = require("./tools");
 const { DESTINATIONS } = require("./tools/navigationTools");
+const { deviceSlots } = require("../../core/ai_agent/agentDeviceStep");
 
 /**
  * Everything the assistant can reach, and what it promises about it.
@@ -50,6 +51,9 @@ test("the registry covers every area the chat is asked about", () => {
     "list_job_postings",
     "list_applications",
     "move_application",
+    // Doing any of it later.
+    "schedule_task",
+    "list_scheduled_tasks",
     // Taking somebody somewhere.
     "list_screens",
     "open_screen",
@@ -118,8 +122,12 @@ test("the HR writes that need a form are not in the registry", () => {
 test("every write asks first, and every gated tool says why it refused", () => {
   for (const tool of tools()) {
     if (tool.writes) {
+      // A question, or a step the device has to take first. Both are a
+      // deliberate act by the person; a write with neither would run on the
+      // model's say-so, which is the thing this test exists to catch. See
+      // core/ai_agent/agentDeviceStep.js.
       assert.ok(
-        tool.confirmation,
+        tool.confirmation || deviceSlots(tool).length > 0,
         `${tool.name} writes but asks nobody before it runs`
       );
     }

@@ -48,6 +48,8 @@ const EVENT_TYPES = Object.freeze({
    * the live feed and the audit trail read alike.
    */
   ACCOUNTING: "accounting",
+  /** A scheduled task ran. The action is `task.ran`. */
+  SCHEDULED_TASK: "scheduled_task",
 });
 
 module.exports = { EVENT_TYPES };

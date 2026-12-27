@@ -4,12 +4,14 @@ const mongoose = require("mongoose");
 const ApiError = require("../../utils/apiError");
 const AiChat = require("./aiChatModel");
 const AiMessage = require("./aiMessageModel");
+const memoryService = require("./aiMemoryService");
 const { buildToolRegistry } = require("./tools");
 
 const { AgentRunner } = require("../../core/ai_agent/agentRunner");
 const { buildContext } = require("../../core/ai_agent/agentPrompt");
 const { ROLES, messageOf } = require("../../core/ai_agent/agentMessage");
 const { ToolOutcome } = require("../../core/ai_agent/agentTool");
+const { resolveTimeZone, formatInZone } = require("../../core/scheduler/recurrence");
 const {
   ConfirmationPolicy,
   CONFIRM_MODES,
@@ -18,6 +20,8 @@ const {
   readConfirmAnswer,
 } = require("../../core/ai_agent/agentPolicy");
 const { normaliseAttachments } = require("../../core/ai_agent/agentAttachment");
+const { acceptedValues } = require("../../core/ai_agent/agentDeviceStep");
+const { entitiesFromSteps, mergeEntities } = require("../../core/ai_agent/agentRecall");
 const {
   getProvider,
   runnerLimits,
@@ -46,6 +50,16 @@ const userService = require("../users/userService");
 const REPLY_TYPES = Object.freeze({
   TEXT: "text",
   CONFIRMATION: "confirmation_request",
+  /**
+   * The turn stopped because the device has to do something: scan the office
+   * code, take a face scan, read a location.
+   *
+   * Its own type rather than a flavour of `confirmation_request` because the
+   * client's job is different. A confirmation is a question with two answers;
+   * this is an instruction with one — go and do the thing — and the screen
+   * that asks it is a scanner or a camera, not a dialog.
+   */
+  COLLECT: "collect_request",
   ERROR: "error",
 });
 
@@ -78,12 +92,16 @@ const _ownedChat = async (chatId, userId) => {
  * been dropped.
  */
 const _loadTranscript = async (chatId, limit) => {
+  // A turn's lines are written together and can share a millisecond, so the id
+  // settles which came first.
   const rows = await AiMessage.find({ chat: chatId, includeInTranscript: true })
-    .sort({ createdAt: -1 })
+    .sort({ createdAt: -1, _id: -1 })
     .limit(limit)
     .lean();
 
-  return rows.reverse().map((row) => messageOf(row.role, row.content, row.toolName));
+  return rows
+    .reverse()
+    .map((row) => ({ ...messageOf(row.role, row.content, row.toolName), direct: row.direct === true }));
 };
 
 /** Turns the lines a run produced into rows, and stores them in order. */
@@ -107,6 +125,7 @@ const _persistAppended = async ({ chat, userId, turn, appended, finalReply }) =>
     role: message.role,
     content: message.content,
     toolName: message.name || null,
+    direct: message.direct === true,
     toolSummary: message.role === ROLES.TOOL ? message.summary ?? null : null,
     toolOk: message.role === ROLES.TOOL ? message.ok ?? null : null,
     visibleText: (() => {
@@ -142,7 +161,18 @@ const _persistFailure = async ({ chat, userId, turn, reply }) =>
  * Read per turn rather than cached, so a turn taken after a role change or a
  * company switch is told about the one they are actually in.
  */
-const _buildContext = async ({ userId, actor, locale, companyId, attachments = [] }) => {
+const _buildContext = async ({
+  userId,
+  actor,
+  locale,
+  companyId,
+  timeZone,
+  attachments = [],
+  entities = [],
+  memory,
+}) => {
+  const now = new Date();
+  const zone = resolveTimeZone(timeZone, now);
   let userName = null;
   try {
     const user = await userService.getUserById(userId);
@@ -164,7 +194,7 @@ const _buildContext = async ({ userId, actor, locale, companyId, attachments = [
   }
 
   return buildContext({
-    now: new Date(),
+    now,
     userId,
     userName,
     userRole: actor.role,
@@ -172,6 +202,9 @@ const _buildContext = async ({ userId, actor, locale, companyId, attachments = [
     companyName,
     locale,
     attachments,
+    entities,
+    memory,
+    extra: { user_local_time: `${formatInZone(now, zone)} (${zone})` },
   });
 };
 
@@ -266,16 +299,32 @@ const _provider = () => {
 const _buildRunner = async ({
   userId,
   actor,
+  authorization = null,
   locale,
   companyId,
+  timeZone = null,
+  platform = null,
   onEvent,
   policy = null,
   attachments = [],
+  entities = [],
+  message = "",
   uploads = {},
+  collected = {},
 }) => {
   const limits = runnerLimits();
-  const registry = buildToolRegistry({ userId, actor });
-  const context = await _buildContext({ userId, actor, locale, companyId, attachments });
+  const registry = buildToolRegistry({ userId, actor, authorization, timeZone, companyId, platform });
+  const memory = await memoryService.recall({ userId, actor, message, toolNames: registry.names });
+  const context = await _buildContext({
+    userId,
+    actor,
+    locale,
+    companyId,
+    timeZone,
+    attachments,
+    entities,
+    memory,
+  });
 
   return {
     registry,
@@ -291,6 +340,7 @@ const _buildRunner = async ({
       policy,
       attachments,
       uploads,
+      collected,
     }),
   };
 };
@@ -309,6 +359,28 @@ const _navigationOf = (steps = []) => {
     if (typeof key === "string" && key.trim() !== "") return key.trim();
   }
   return null;
+};
+
+/**
+ * Files a turn put on the screen, in the order the tools produced them.
+ *
+ * Lifted out of the steps for the same reason `navigate` is: showing a
+ * picture is something only the client can do, so it belongs where a client
+ * will look rather than buried in a step it would have to know to dig
+ * through. The model never saw these — they travel on `show`, which its
+ * observation leaves out.
+ */
+const _filesOf = (steps = []) => {
+  const files = [];
+  steps.forEach((step) => {
+    if (!step.outcome?.ok) return;
+    const shown = step.outcome.show?.files;
+    if (!Array.isArray(shown)) return;
+    shown.forEach((file) => {
+      if (file && typeof file === "object") files.push(file);
+    });
+  });
+  return files;
 };
 
 /** The one shape a turn comes back in, whatever ended it. */
@@ -331,6 +403,9 @@ const _result = ({ chat, result, provider }) => {
     // it. The last one wins — a turn that opened two screens meant the
     // second.
     navigate: _navigationOf(result.steps),
+    // Pictures and documents this turn produced, for the client to render.
+    // Empty for almost every turn.
+    files: _filesOf(result.steps),
     provider: provider.name,
     model: provider.model,
     // The keys this conversation has already given out. The client numbers
@@ -340,6 +415,31 @@ const _result = ({ chat, result, provider }) => {
     attachmentKeys: (chat.attachments || []).map((a) => a.key),
   };
 
+  // A turn that stopped for the device reports as its own kind, with the
+  // steps spelled out. It is still answered through the same endpoint —
+  // the pending call, the id and the whitelist are all one mechanism — but a
+  // client reading `type` knows to open a scanner rather than a dialog.
+  if (result.status === "needs_confirmation" && (result.confirmation?.collect || []).length > 0) {
+    return {
+      ...base,
+      type: REPLY_TYPES.COLLECT,
+      confirmation: null,
+      collect: {
+        confirmationId: chat.pendingAction?.confirmationId ?? null,
+        tool: result.confirmation.tool,
+        message: result.confirmation.message,
+        // Each step names the capability by its agreed key and carries the
+        // sentence to show while it runs. The client maps the key to its own
+        // scanner, camera or location service.
+        steps: result.confirmation.collect.map((step) => ({
+          parameter: step.parameter,
+          kind: step.kind,
+          prompt: step.prompt,
+        })),
+      },
+    };
+  }
+
   if (result.status === "needs_confirmation") {
     return {
       ...base,
@@ -347,7 +447,9 @@ const _result = ({ chat, result, provider }) => {
       confirmation: {
         confirmationId: chat.pendingAction?.confirmationId ?? null,
         tool: result.confirmation.tool,
-        arguments: result.confirmation.arguments,
+        arguments: result.confirmation.shownArguments ?? result.confirmation.arguments,
+        // What "always" would be remembered as, and is taken back by.
+        allowance: result.confirmation.allowance ?? result.confirmation.tool,
         message: result.confirmation.message,
         // So a client can show a deletion differently from an edit, and so
         // "allow always" can be offered where it makes sense and withheld
@@ -357,6 +459,7 @@ const _result = ({ chat, result, provider }) => {
         // has never seen. Empty for almost every call.
         attachments: result.confirmation.attachments ?? [],
       },
+      collect: null,
     };
   }
 
@@ -364,6 +467,7 @@ const _result = ({ chat, result, provider }) => {
     ...base,
     type: result.status === "failed" ? REPLY_TYPES.ERROR : REPLY_TYPES.TEXT,
     confirmation: null,
+    collect: null,
   };
 };
 
@@ -389,6 +493,12 @@ const _settle = async ({ chat, userId, turn, result, provider }) => {
     extra = 1;
   }
 
+  // What this turn worked out, so the next one does not work it out again.
+  chat.knownEntities = mergeEntities(
+    chat.knownEntities || [],
+    entitiesFromSteps(result.steps || []),
+  );
+
   chat.messageCount += stored.length + extra;
   chat.lastMessageAt = new Date();
   chat.provider = provider.name;
@@ -400,8 +510,10 @@ const _settle = async ({ chat, userId, turn, result, provider }) => {
           confirmationId: crypto.randomUUID(),
           tool: result.confirmation.tool,
           arguments: result.confirmation.arguments,
+          allowance: result.confirmation.allowance ?? null,
           message: result.confirmation.message,
           attachments: result.confirmation.attachments ?? [],
+          collect: result.confirmation.collect ?? [],
           risk: result.confirmation.risk ?? null,
           requestedAt: new Date(),
         }
@@ -409,6 +521,30 @@ const _settle = async ({ chat, userId, turn, result, provider }) => {
 
   await chat.save();
   return chat;
+};
+
+/**
+ * Learns from a turn that ended after a confirmation.
+ *
+ * Its question and its first steps belong to an earlier request, so they are
+ * read back from what was stored. Never throws and is not waited for.
+ */
+const _learnFromConfirmed = async ({ chat, userId, turn, result }) => {
+  try {
+    const rows = await AiMessage.find({ chat: chat._id, turn }).sort({ createdAt: 1, _id: 1 }).lean();
+    const now = new Set(result.steps.map((step) => step.tool));
+    const earlier = rows
+      .filter((row) => row.role === ROLES.TOOL && !now.has(row.toolName))
+      .map((row) => ({ tool: row.toolName, arguments: {}, outcome: { ok: row.toolOk === true } }));
+    await memoryService.learn({
+      userId,
+      message: rows.find((row) => row.role === ROLES.USER)?.content || "",
+      steps: [...earlier, ...result.steps],
+      answered: result.status === "answered",
+    });
+  } catch (error) {
+    console.error(`[ai-memory] could not learn from a turn: ${error.message}`);
+  }
 };
 
 /** Records a pending write as refused, without asking the model anything. */
@@ -442,10 +578,13 @@ const _cancelPending = async ({ chat, userId, reason }) => {
 exports.sendMessage = async ({
   userId,
   actor,
+  authorization = null,
   chatId = null,
   message,
   locale = null,
   companyId = null,
+  timeZone = null,
+  platform = null,
   attachments = [],
   confirmMode = null,
 }) => {
@@ -484,10 +623,15 @@ exports.sendMessage = async ({
   const { runner, limits } = await _buildRunner({
     userId,
     actor,
+    authorization,
     locale,
     companyId,
+    timeZone,
+    platform,
     policy: _policyOf(chat),
     attachments: known,
+    entities: chat.knownEntities || [],
+    message: text,
   });
   const provider = _provider();
 
@@ -511,6 +655,8 @@ exports.sendMessage = async ({
   chat.turnCount = turn;
   if (!chat.title) chat.title = _title(text);
   await _settle({ chat, userId, turn, result, provider });
+  // Not waited for: what is learned is for the next question, not this answer.
+  memoryService.learn({ userId, message: text, steps: result.steps, answered: result.status === "answered" });
 
   return _result({ chat, result, provider });
 };
@@ -524,13 +670,17 @@ exports.sendMessage = async ({
 exports.answerConfirmation = async ({
   userId,
   actor,
+  authorization = null,
   chatId,
   confirmationId,
   approved,
   answer = null,
   uploads = {},
+  values = {},
   locale = null,
   companyId = null,
+  timeZone = null,
+  platform = null,
 }) => {
   const chat = await _ownedChat(chatId, userId);
 
@@ -541,11 +691,6 @@ exports.answerConfirmation = async ({
   if (confirmationId && pending.confirmationId !== confirmationId) {
     throw new ApiError("This confirmation is no longer the one being asked", 409);
   }
-
-  // `answer` is the three-way one — once, always, reject — and `approved` is
-  // the boolean it replaced. A client that sends neither has refused:
-  // approving is the deliberate act, so it is the one that has to be said.
-  const decision = answer === null ? readConfirmAnswer(approved) : readConfirmAnswer(answer);
 
   // A file is uploaded only once the user has said yes, so the upload arrives
   // here rather than with the question. Checked against what was asked about:
@@ -559,18 +704,57 @@ exports.answerConfirmation = async ({
     },
   );
 
+  // What the device went and did, narrowed to the steps that were asked
+  // about. The same discipline as the uploads above, and for a stronger
+  // reason: these values go straight into the arguments of a write, so a
+  // parameter nobody asked for is a parameter nobody checked.
+  const asked = pending.collect || [];
+  const collected = acceptedValues({ expected: asked, values });
+
+  /**
+   * Whether answering the device steps is itself the approval.
+   *
+   * Only when **every** step was answered. A device step is not a question
+   * with two answers — the person who scanned the office code has already
+   * done the thing, and asking them afterwards whether they meant to would
+   * be a second yes for one act. But a half-answer is not consent to
+   * anything: a client that sent one of two steps has not finished, and the
+   * run must not treat an unfinished scan as a go-ahead.
+   */
+  const stepsAnswered =
+    asked.length > 0 &&
+    asked.every((step) =>
+      Object.prototype.hasOwnProperty.call(collected, step.parameter),
+    );
+
+  // `answer` is the three-way one — once, always, reject — and `approved` is
+  // the boolean it replaced. A client that sends neither has refused:
+  // approving is the deliberate act, so it is the one that has to be said.
+  // Unless the deliberate act already happened on the device: see above.
+  const decision = (() => {
+    if (answer !== null) return readConfirmAnswer(answer);
+    if (approved === true) return readConfirmAnswer(true);
+    if (stepsAnswered) return readConfirmAnswer(true);
+    return readConfirmAnswer(approved);
+  })();
+
   const { runner, limits } = await _buildRunner({
     userId,
     actor,
+    authorization,
     locale,
     companyId,
+    timeZone,
+    platform,
     // The policy is read fresh, so a standing allowance granted in another
     // tab counts, and one taken away counts too.
     policy: _policyOf(chat),
     // The same list the question was asked with, so the sentence the model
     // writes after the write lands can still name the file it used.
     attachments: chat.attachments || [],
+    entities: chat.knownEntities || [],
     uploads: accepted,
+    collected,
   });
   const provider = _provider();
 
@@ -579,8 +763,9 @@ exports.answerConfirmation = async ({
   // Remembered before the tool runs, so the allowance holds even if the write
   // then fails: the user said not to ask about this operation again, and that
   // was an answer about the operation, not about whether it succeeded.
-  if (decision.approved && decision.remember && !chat.allowAlways.includes(pending.tool)) {
-    chat.allowAlways = [...chat.allowAlways, pending.tool];
+  const allowance = pending.allowance || pending.tool;
+  if (decision.approved && decision.remember && !chat.allowAlways.includes(allowance)) {
+    chat.allowAlways = [...chat.allowAlways, allowance];
   }
 
   // Cleared before the tool runs, not after: a second request arriving while
@@ -598,6 +783,7 @@ exports.answerConfirmation = async ({
   });
 
   await _settle({ chat, userId, turn, result, provider });
+  _learnFromConfirmed({ chat, userId, turn, result });
 
   return _result({ chat, result, provider });
 };
@@ -644,7 +830,7 @@ exports.getChat = async ({ userId, chatId, limit = 200, includeInternal = false 
   const filter = { chat: chat._id };
   if (!includeInternal) filter.visibleText = { $ne: null };
 
-  const rows = await AiMessage.find(filter).sort({ createdAt: -1 }).limit(size).lean();
+  const rows = await AiMessage.find(filter).sort({ createdAt: -1, _id: -1 }).limit(size).lean();
 
   return {
     chat: chat.toJSON(),

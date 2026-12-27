@@ -11,6 +11,7 @@ const {
   companiesForUser,
 } = require("../../core/access/companyResolver");
 const faceRegistrationService = require("./faceRegistrationService");
+const { resolveCheckInDevice } = require("./deviceCheckInGuard");
 
 /**
  * Whether `actorId` may read `employeeId`'s attendance.
@@ -112,6 +113,7 @@ const buildAttendanceResponse = (attendance) => {
     latitude: attendance.latitude,
     longitude: attendance.longitude,
     address: attendance.address !== undefined ? attendance.address : null,
+    extra: attendance.extra !== undefined ? attendance.extra : null,
     verified: attendance.verified,
     verificationMethod: attendance.verificationMethod,
     similarityPercentage: attendance.similarityPercentage,
@@ -182,7 +184,27 @@ exports.checkIn = async (data, userId) => {
     timestamp: new Date(),
   };
 
-  if (type === "offline") {
+  if (type === "offline" && !qrToken && deviceId) {
+    // An offline check-in with no code but a machine behind it: the desktop
+    // path. The enrolled device is the proof, and the guard says whether it
+    // is this employee's, this company's, live and active.
+    //
+    // Ordered before the QR branch and conditioned on `!qrToken` so a caller
+    // that sends both still consumes the code: a scanned code is the stronger
+    // proof of the two, and silently preferring the weaker one because it
+    // happened to come second in the body would be the wrong way round.
+    const device = await resolveCheckInDevice({ deviceId, userId, companyId });
+
+    attendanceData.verified = true;
+    attendanceData.verificationMethod = "device";
+    attendanceData.extra = {
+      deviceName: device.name,
+      devicePlatform: device.platform,
+      // Kept because it is the whole basis of the claim: whoever reads this
+      // row later can see how recently the machine had actually spoken.
+      deviceLastSeenAt: device.lastSeenAt,
+    };
+  } else if (type === "offline") {
     // Attempt atomic QR consumption
     const session = await AttendanceQrSession.findOneAndUpdate(
       {

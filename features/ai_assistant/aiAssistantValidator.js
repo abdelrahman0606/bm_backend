@@ -5,6 +5,16 @@ const {
   CONFIRM_ANSWERS,
 } = require("../../core/ai_agent/agentPolicy");
 const { MAX_ATTACHMENTS, KEY_PATTERN } = require("../../core/ai_agent/agentAttachment");
+const { MEMORY_KINDS } = require("../../core/ai_agent/agentMemory");
+
+/**
+ * How many device steps one answer may carry.
+ *
+ * A call asks for one or two — scan this, then stand here. The cap is not
+ * about load; it is so a malformed client cannot turn one answer into a
+ * sweep of every parameter name it can think of.
+ */
+const MAX_COLLECT_STEPS = 8;
 
 const CONFIRM_ANSWER_VALUES = Object.values(CONFIRM_ANSWERS);
 
@@ -37,6 +47,9 @@ const validateSendMessage = [
   body("chatId").optional({ nullable: true }).isMongoId().withMessage("chatId is not a chat id"),
 
   body("locale").optional({ nullable: true }).isString().isLength({ max: 20 }),
+  // "Africa/Cairo" or "+02:00". One that means nothing falls back to the server's.
+  body("timeZone").optional({ nullable: true }).isString().isLength({ max: 60 }),
+  body("platform").optional({ nullable: true }).isString().isLength({ max: 20 }),
 
   body("companyId")
     .optional({ nullable: true })
@@ -78,6 +91,8 @@ const validateConfirmation = [
     .withMessage("chatId is not a chat id"),
 
   body("confirmationId").optional({ nullable: true }).isString(),
+  body("timeZone").optional({ nullable: true }).isString().isLength({ max: 60 }),
+  body("platform").optional({ nullable: true }).isString().isLength({ max: 20 }),
 
   // Two ways to answer, because there are now three answers. `approved` is
   // the original yes/no and still works; `answer` adds "always" to it.
@@ -90,8 +105,15 @@ const validateConfirmation = [
     .withMessage(`answer must be one of: ${CONFIRM_ANSWER_VALUES.join(", ")}`),
 
   body().custom((_value, { req }) => {
-    if (req.body.answer === undefined && req.body.approved === undefined) {
-      throw new Error("send answer, or approved");
+    if (
+      req.body.answer === undefined &&
+      req.body.approved === undefined &&
+      // A `values` answer is its own approval: scanning the office code is
+      // not a step somebody takes and then declines. Requiring a boolean
+      // beside it would be a second yes for one act.
+      !(req.body.values && typeof req.body.values === "object")
+    ) {
+      throw new Error("send answer, approved, or values");
     }
     return true;
   }),
@@ -115,6 +137,29 @@ const validateConfirmation = [
       const bad = keys.find((key) => !KEY_PATTERN.test(key));
       if (bad !== undefined) {
         throw new Error(`"${bad}" is not an attachment key`);
+      }
+      return true;
+    }),
+
+  // What the device produced for a `collect_request`, keyed by parameter
+  // name. Only the shape is checked here. What counts as a usable scanned
+  // code, face scan or location fix belongs to the step kind that asked for
+  // it — one place, next to the kind's own definition — and the service
+  // reads each value through it before anything receives one. See
+  // core/ai_agent/agentDeviceStep.js.
+  body("values")
+    .optional({ nullable: true })
+    .isObject()
+    .withMessage("values must be an object keyed by parameter name")
+    .bail()
+    .custom((values) => {
+      const keys = Object.keys(values || {});
+      if (keys.length > MAX_COLLECT_STEPS) {
+        throw new Error(`values may answer at most ${MAX_COLLECT_STEPS} steps`);
+      }
+      const bad = keys.find((key) => !/^[a-z][a-z0-9_]{0,39}$/.test(key));
+      if (bad !== undefined) {
+        throw new Error(`"${bad}" is not a parameter name`);
       }
       return true;
     }),
@@ -155,6 +200,13 @@ const validateListChats = [
   query("limit").optional().isInt({ min: 1, max: 100 }),
 ];
 
+const validateListMemory = [
+  query("kind")
+    .optional()
+    .isIn(Object.values(MEMORY_KINDS))
+    .withMessage(`kind must be one of: ${Object.values(MEMORY_KINDS).join(", ")}`),
+];
+
 module.exports = {
   MAX_MESSAGE_LENGTH,
   validateSendMessage,
@@ -164,4 +216,5 @@ module.exports = {
   validateChatId,
   validateRenameChat,
   validateListChats,
+  validateListMemory,
 };

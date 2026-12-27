@@ -12,12 +12,30 @@ const validateCheckIn = [
     .isIn(["online", "offline"])
     .withMessage("type must be either 'online' or 'offline'"),
 
-  // Offline validation
+  // Offline validation.
+  //
+  // One of the two proofs, not both and not neither: a scanned code, or the
+  // enrolled machine the person is sitting at. The desktop clients have no
+  // camera, so requiring `qrToken` unconditionally — as this did — shut them
+  // out of offline attendance altogether. Which proof was used is recorded on
+  // the row as `verificationMethod`, so the looser one is never invisible.
   body("qrToken")
-    .if(body("type").equals("offline"))
-    .notEmpty()
-    .withMessage("qrToken is required for offline attendance")
-    .isString(),
+    .optional({ nullable: true })
+    .isString()
+    .withMessage("qrToken must be a string"),
+
+  body("deviceId")
+    .optional({ nullable: true })
+    .isString()
+    .withMessage("deviceId must be a string"),
+
+  body().custom((_value, { req }) => {
+    if (req.body.type !== "offline") return true;
+    if (req.body.qrToken || req.body.deviceId) return true;
+    throw new Error(
+      "an offline check-in needs either qrToken, or deviceId for an enrolled machine",
+    );
+  }),
 
   // Online validation
   body("faceEmbedding")

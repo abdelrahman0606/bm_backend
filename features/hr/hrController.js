@@ -19,16 +19,34 @@ const {
 /**
  * The HR endpoints.
  *
- * Every handler resolves the company from the authenticated user, through the
- * same resolver the rest of the API uses. A `companyId` in a body or a query
- * string is never read — in HR that is not a convenience, it is the difference
- * between reading your own company's contracts and reading somebody else's.
+ * Every handler resolves the company through the same resolver the rest of the
+ * API uses, from the authenticated user **and** the company the caller names.
+ *
+ * Naming one is not a way around anything: `resolveCompanyForUser` answers a
+ * company the caller does not belong to with a 403 rather than with their own,
+ * which is the check every other feature relies on. Refusing to read it at all
+ * was the stricter-looking choice and the wrong one — it left HR pinned to the
+ * first of the caller's companies, so somebody in two of them opened company
+ * B's HR and was shown company A's roster, and a document filed from that
+ * screen was refused for a person the screen had just listed.
  *
  * The response envelope is the project's: `{success, data, pagination?,
  * message}`.
  */
 
-const _company = (req) => resolveCompanyForUser(req.userId, null);
+/** The company the caller named, from wherever this request carries it. */
+const _claimedCompany = (req) => {
+  const sources = [req.query, req.body, req.params];
+  for (const source of sources) {
+    const claimed = source && source.companyId;
+    if (claimed !== undefined && claimed !== null && String(claimed).trim() !== "") {
+      return String(claimed).trim();
+    }
+  }
+  return null;
+};
+
+const _company = (req) => resolveCompanyForUser(req.userId, _claimedCompany(req));
 
 /**
  * Whether this caller may read what employees are paid.
@@ -275,7 +293,10 @@ exports.myEmployment = handler(async (req, res) => {
 exports.listEmployees = handler(async (req, res) => {
   const companyId = await _company(req);
   const { employees, total, limit, skip, asOf, year, filteredByDerivedStatus } =
-    await rosterService.listEmployees({ companyId, ...req.query });
+    // The resolved company last, so it wins. Spread the other way round the
+    // query could put its own `companyId` back over it — including a blank
+    // one, which `_claimedCompany` deliberately reads as "none".
+    await rosterService.listEmployees({ ...req.query, companyId });
 
   return ok(
     res,

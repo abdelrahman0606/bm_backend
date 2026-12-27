@@ -25,6 +25,21 @@ const RESOURCE_TYPES = [
   // to rewrite the rules everyone is under.
   "device",
   "devicePolicy",
+  // Social Media publishing. Three resources rather than one, because the
+  // three answer different questions and are held by different people:
+  // `socialMedia` is the content, `socialAccount` is which accounts this
+  // deployment may publish through -- connecting one grants this application
+  // authority over somebody's page -- and `socialPublishing` is actually
+  // sending content out, so a copywriter can prepare posts without being able
+  // to publish them.
+  //
+  // These were declared in Flutter's `ResourceType` and never here, which is
+  // the failure the note above describes: `sanitizePermissions` dropped every
+  // social-media grant on its way in, so the three resources could be handed
+  // out in the UI and were silently gone by the time they were saved.
+  "socialMedia",
+  "socialAccount",
+  "socialPublishing",
   // Accounting & Financial Management. Deliberately several resources rather
   // than one, because the work is divided this way in practice: the person
   // who posts entries is not the person who closes a period, and neither is

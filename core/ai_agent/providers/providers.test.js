@@ -84,11 +84,69 @@ test("a tool result is labelled so it is not read as something the user typed", 
 
   await provider.complete({
     system: "S",
-    messages: [userMessage("q"), toolMessage('{"ok":true,"data":{"count":4}}', "count_companies")],
+    messages: [
+      userMessage("q"),
+      assistantMessage('{"action":"count_companies"}'),
+      toolMessage('{"ok":true,"data":{"count":4}}', "count_companies"),
+    ],
     conversationRef: "chat-1",
   });
 
   assert.match(client.sent[0].body.message, /^TOOL_RESULT\(count_companies\): /);
+});
+
+test("what the service was never told goes along with the next message, once", async () => {
+  const client = fakeClient(() => ok({ reply: "x", chatId: "chat-1" }));
+  const provider = new BmAiServiceProvider({ baseUrl: "http://ai.test/api/v1", client });
+  const messages = [
+    userMessage("hello"),
+    assistantMessage('{"reply":"Hi"}'),
+    userMessage("list companies"),
+    toolMessage('{"ok":true,"data":["BM","Acme"]}', "list_companies"),
+    { ...assistantMessage('{"reply":"1. BM 2. Acme"}'), direct: true },
+    userMessage("delete the second one"),
+  ];
+
+  await provider.complete({ system: "S", messages, conversationRef: "chat-1", reminder: "R" });
+  const { message } = client.sent[0].body;
+  assert.match(message, /# Since your last answer/);
+  assert.match(message, /1\. BM 2\. Acme/);
+  assert.match(message, /# The next thing to answer\n\ndelete the second one\n\nR$/);
+  assert.doesNotMatch(message, /hello/, "it was there for that");
+
+  messages.push(assistantMessage('{"reply":"Done"}'), userMessage("thanks"));
+  await provider.complete({ system: "S", messages, conversationRef: "chat-1" });
+  assert.equal(client.sent[1].body.message, "thanks");
+});
+
+test("a question asked again after a failure is not sent twice in one message", async () => {
+  const client = fakeClient(() => ok({ reply: "x", chatId: "chat-1" }));
+  const provider = new BmAiServiceProvider({ baseUrl: "http://ai.test/api/v1", client });
+  await provider.complete({ system: "S", messages: [userMessage("q"), userMessage("q")], conversationRef: "chat-1" });
+  assert.equal(client.sent[0].body.message, "q");
+});
+
+test("every later message carries what a service that lost the conversation needs", async () => {
+  const client = fakeClient(() => ok({ reply: "x", chatId: "chat-1" }));
+  const provider = new BmAiServiceProvider({ baseUrl: "http://ai.test/api/v1", client });
+  const earlier = [userMessage("the company is called Acme"), assistantMessage('{"reply":"What is its description?"}')];
+  const old = Array.from({ length: 40 }, (_, i) => userMessage(`old ${i} ${"x".repeat(1000)}`));
+
+  await provider.complete({
+    system: "SYSTEM RULES",
+    messages: [...old, ...earlier, userMessage("a trading company")],
+    conversationRef: "chat-1",
+  });
+
+  const { freshMessage } = client.sent[0].body;
+  assert.match(freshMessage, /^SYSTEM RULES/);
+  assert.match(freshMessage, /USER: the company is called Acme/);
+  assert.match(freshMessage, /# The next thing to answer\n\na trading company$/);
+  assert.doesNotMatch(freshMessage, /old 0 /, "the oldest is what there is no room for");
+  assert.ok(freshMessage.length < 14000);
+
+  await provider.complete({ system: "S", messages: [userMessage("first")] });
+  assert.equal("freshMessage" in client.sent[1].body, false, "a new conversation has nothing to lose");
 });
 
 test("the service moving a conversation to a new id is followed", async () => {
@@ -392,4 +450,146 @@ test("a deployment can register a provider this repository does not know", (t) =
   factory.resetProvider();
 
   assert.equal(factory.getProvider().name, "house_model");
+});
+
+/**
+ * What a deployment is told when the assistant was never configured.
+ *
+ * A server with no AI block at all boots and serves everything else — that is
+ * deliberate — and answers the assistant's own endpoints with a 503 saying
+ * what is missing. The sentence is the whole of what whoever deployed it has
+ * to go on, so it says which variable, and whether anybody chose the provider
+ * it is talking about.
+ */
+test("an unconfigured deployment is told the provider was defaulted", () => {
+  const { getProvider, resetProvider } = require("./providerFactory");
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("AI_")) delete process.env[key];
+  }
+  resetProvider();
+
+  try {
+    assert.throws(
+      () => getProvider(),
+      (error) => {
+        // The variable to set.
+        assert.match(error.message, /AI_SERVICE_BASE_URL/);
+        // And that nobody asked for this provider: without this it reads as a
+        // bug in the code rather than a gap in config.env.
+        assert.match(error.message, /AI_PROVIDER is not set either/);
+        assert.match(error.message, /defaulted to "bm_ai"/);
+        assert.match(error.message, /bm_ai, openai, scripted/);
+        return true;
+      },
+    );
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AI_")) delete process.env[key];
+    }
+    Object.assign(process.env, saved);
+    resetProvider();
+  }
+});
+
+test("a provider somebody did choose is reported on its own terms", () => {
+  // No second sentence here: they picked openai, so being told what openai
+  // needs is the whole answer, and a paragraph about defaults would be noise.
+  const { getProvider, resetProvider } = require("./providerFactory");
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("AI_")) delete process.env[key];
+  }
+  process.env.AI_PROVIDER = "openai";
+  resetProvider();
+
+  try {
+    assert.throws(
+      () => getProvider(),
+      (error) => {
+        assert.match(error.message, /AI_OPENAI_BASE_URL/);
+        assert.doesNotMatch(error.message, /defaulted/);
+        return true;
+      },
+    );
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AI_")) delete process.env[key];
+    }
+    Object.assign(process.env, saved);
+    resetProvider();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// When the service itself breaks
+// ---------------------------------------------------------------------------
+
+/**
+ * A service whose own code throws.
+ *
+ * It answers 200 with `{"success": false, "message": "<whatever its runtime
+ * said>"}`, and what its runtime said is not a sentence for a person: a stack
+ * frame, a column number, or — from the deployed service, which is a minified
+ * build — `_0x5696a4 is not defined`.
+ *
+ * Relayed into the reply as it stands, that reads as the assistant's answer to
+ * the question. So the error carries whether its text was copied from the
+ * service or written here, and the runner frames the two differently.
+ */
+test("an error copied from the service is marked as the service's words", async () => {
+  const client = {
+    post: async () => ({
+      status: 200,
+      data: { success: false, message: "_0x5696a4 is not defined" },
+    }),
+  };
+  const provider = new BmAiServiceProvider({ baseUrl: "http://svc.test/api/v1", client });
+
+  await assert.rejects(
+    provider.complete({ system: "s", messages: [{ role: "user", content: "hello" }] }),
+    (error) => {
+      assert.equal(error.name, "AgentProviderError");
+      assert.equal(error.message, "_0x5696a4 is not defined");
+      assert.equal(error.remote, true, "this text was not written for a person");
+      return true;
+    },
+  );
+});
+
+test("a sentence this provider wrote is not marked as the service's", async () => {
+  // "no text" is our own diagnosis of a well-formed but empty answer. It was
+  // written to be read, so the runner must not wrap it in quotation marks and
+  // blame the service for the wording.
+  const client = { post: async () => ({ status: 200, data: { success: true, data: {} } }) };
+  const provider = new BmAiServiceProvider({ baseUrl: "http://svc.test/api/v1", client });
+
+  await assert.rejects(
+    provider.complete({ system: "s", messages: [{ role: "user", content: "hello" }] }),
+    (error) => {
+      assert.match(error.message, /answered with no text/);
+      assert.equal(error.remote, false);
+      return true;
+    },
+  );
+});
+
+test("a service that cannot be reached is ours to describe", async () => {
+  const client = {
+    post: async () => {
+      const error = new Error("connect ECONNREFUSED 127.0.0.1:6060");
+      error.code = "ECONNREFUSED";
+      throw error;
+    },
+  };
+  const provider = new BmAiServiceProvider({ baseUrl: "http://svc.test/api/v1", client });
+
+  await assert.rejects(
+    provider.complete({ system: "s", messages: [{ role: "user", content: "hello" }] }),
+    (error) => {
+      assert.equal(error.message, "Could not reach the assistant service.");
+      assert.equal(error.remote, false);
+      return true;
+    },
+  );
 });

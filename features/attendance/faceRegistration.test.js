@@ -140,9 +140,18 @@ const fakeRegistrationModel = {
     return doc;
   },
 
-  find() {
+  // The filter is honoured, because what the queue puts in it is the thing
+  // under test: a status of "all" is meant to drop the status filter, and a
+  // fake that answers every query with every row cannot tell that apart from
+  // a filter that never worked.
+  find(filter = {}) {
     const chain = {
-      _docs: store.registrations.slice(),
+      _docs: store.registrations.filter(
+        (doc) =>
+          (!filter.companyId ||
+            String(doc.companyId) === String(filter.companyId)) &&
+          (!filter.status || doc.status === filter.status)
+      ),
       populate() {
         return chain;
       },
@@ -205,6 +214,17 @@ const fakeFaceProfileModel = {
         (profile) => String(profile.userId) === String(filter.userId)
       ) || null
     );
+  },
+  // The queue reads every row's profile in one query, so the fake answers
+  // `$in` as well as a single id.
+  find(filter = {}) {
+    const wanted = filter.userId && filter.userId.$in ? filter.userId.$in : null;
+    const docs = wanted
+      ? store.faceProfiles.filter((profile) =>
+          wanted.some((id) => String(id) === String(profile.userId))
+        )
+      : store.faceProfiles.slice();
+    return selectable(docs);
   },
   async findOneAndDelete(filter) {
     const index = store.faceProfiles.findIndex(
@@ -463,14 +483,45 @@ test("a request id from elsewhere does not become authority", async () => {
   );
 });
 
-test("nobody approves their own registration", async () => {
+test("a master approves their own registration, and is not notified of it", async () => {
   withUser(APPLICANT, "master");
   withPendingRequest({ userId: APPLICANT });
 
-  await assert.rejects(
-    () => service.decide(APPLICANT, REQUEST_ID, { approve: true }),
-    /cannot approve your own/
-  );
+  const { registration } = await service.decide(APPLICANT, REQUEST_ID, { approve: true });
+  assert.equal(registration.status, "approved");
+  assert.equal(registration.decidedBy, APPLICANT);
+  assert.equal(store.notifications.length, 0);
+});
+
+test("nobody else approves their own, whatever they hold", async () => {
+  const everything = [grant("attendance", "*", ["fullAccess"])];
+  for (const role of ["admin", "manager", "supervisor", "junior"]) {
+    reset();
+    withUser(APPLICANT, role, everything);
+    store.companies[COMPANY_A] = { _id: COMPANY_A, createdBy: APPLICANT };
+    withPendingRequest({ userId: APPLICANT });
+    await assert.rejects(() => service.decide(APPLICANT, REQUEST_ID, { approve: true }), /cannot approve your own/, role);
+    assert.equal(store.registrations[0].status, "pending", role);
+  }
+});
+
+test("a manager with attendance permission approves somebody else's; without it, not", async () => {
+  withUser(APPROVER, "manager", [grant("attendance", "*", ["view", "update"])]);
+  withPendingRequest();
+  assert.equal((await service.decide(APPROVER, REQUEST_ID, { approve: true })).registration.status, "approved");
+
+  reset();
+  withUser(APPROVER, "manager", [grant("attendance", "*", ["view"])]);
+  withPendingRequest();
+  await assert.rejects(() => service.decide(APPROVER, REQUEST_ID, { approve: true }), /do not have permission/);
+});
+
+test("a master who names no company still reads and revokes one person's face", async () => {
+  withUser(APPROVER, "master");
+  withPendingRequest({ status: "approved" });
+  assert.equal((await service.getStatusForUser(APPROVER, APPLICANT)).status, "approved");
+  await service.revokeForUser(APPROVER, APPLICANT, {});
+  assert.equal(store.registrations[0].status, "rejected");
 });
 
 test("a second decision on the same request is refused", async () => {
@@ -614,6 +665,15 @@ test("the count never raises for a user with no company", async () => {
   };
   const result = await service.pendingCountForApprover(APPROVER);
   assert.deepEqual(result, { pending: 0, companyId: null });
+});
+
+test("a master who names no company reviews every company's requests", async () => {
+  withUser(APPROVER, "master");
+  withPendingRequest();
+  withPendingRequest({ _id: "other", userId: OUTSIDER, companyId: COMPANY_B });
+
+  assert.deepEqual(await service.pendingCountForApprover(APPROVER), { pending: 2, companyId: COMPANY_A });
+  assert.equal((await service.pendingCountForApprover(APPROVER, COMPANY_B)).pending, 1);
 });
 
 test("the queue is refused to somebody with no authority", async () => {
@@ -786,4 +846,179 @@ test("an outsider cannot revoke somebody's face", async () => {
     (error) => error.statusCode === 403 || error.status === 403
   );
   assert.equal(store.faceProfiles.length, 1, "nothing may be deleted");
+});
+
+// ---------------------------------------------------------------------------
+// What the queue tells a reviewer
+// ---------------------------------------------------------------------------
+
+test("the queue says, per row, whether a face is actually stored", async () => {
+  withApprover();
+  withPendingRequest({ status: "approved" });
+  withFaceProfile(APPLICANT);
+
+  const listed = await service.listForApprover(APPROVER, { status: "all" });
+
+  assert.equal(listed.registrations.length, 1);
+  assert.equal(
+    listed.registrations[0].hasFaceProfile,
+    true,
+    "a reviewer cannot tell an approved face from a revoked one otherwise"
+  );
+  assert.ok(listed.registrations[0].faceProfileUpdatedAt);
+});
+
+test("an approved row whose face was revoked says so", async () => {
+  withApprover();
+  withPendingRequest({ status: "approved" });
+
+  const listed = await service.listForApprover(APPROVER, { status: "all" });
+
+  assert.equal(listed.registrations[0].status, "approved");
+  assert.equal(
+    listed.registrations[0].hasFaceProfile,
+    false,
+    "approved with nothing stored is a real state, and it has to be visible"
+  );
+});
+
+test('status "all" lists decided records too, not only the waiting ones', async () => {
+  withApprover();
+  withPendingRequest({ status: "rejected" });
+
+  const all = await service.listForApprover(APPROVER, { status: "all" });
+  const waiting = await service.listForApprover(APPROVER, {
+    status: "pending",
+  });
+
+  assert.equal(all.registrations.length, 1);
+  assert.equal(waiting.registrations.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Changing a decision
+// ---------------------------------------------------------------------------
+
+test("a rejected request can be put back in the queue", async () => {
+  withApprover();
+  withPendingRequest({
+    status: "rejected",
+    decidedBy: APPROVER,
+    decidedAt: new Date(),
+    rejectionReason: "the photo was blurred",
+  });
+
+  const result = await service.reopen(APPROVER, REQUEST_ID, {
+    reason: "rejected by mistake",
+  });
+
+  assert.equal(result.registration.status, "pending");
+  assert.equal(
+    result.registration.rejectionReason,
+    null,
+    "the old reason no longer describes where this request stands"
+  );
+  assert.equal(result.registration.decidedBy, null);
+  assert.equal(result.registration.decidedAt, null);
+});
+
+test("reopening is what makes a second decision possible at all", async () => {
+  withApprover();
+  withPendingRequest({ status: "rejected", rejectionReason: "blurred" });
+
+  // The guard the reopen exists to work with, not around.
+  await assert.rejects(
+    () => service.decide(APPROVER, REQUEST_ID, { approve: true }),
+    (error) => error.statusCode === 409 || error.status === 409
+  );
+
+  await service.reopen(APPROVER, REQUEST_ID, {});
+  const decided = await service.decide(APPROVER, REQUEST_ID, { approve: true });
+
+  assert.equal(decided.registration.status, "approved");
+});
+
+test("reopening leaves the stored face exactly where it was", async () => {
+  withApprover();
+  withPendingRequest({ status: "approved" });
+  withFaceProfile(APPLICANT);
+
+  await service.reopen(APPROVER, REQUEST_ID, {});
+
+  assert.equal(
+    store.faceProfiles.length,
+    1,
+    "reopening a decision is not the same act as deleting a biometric"
+  );
+});
+
+test("the reopen is written into the record's history", async () => {
+  withApprover();
+  withPendingRequest({ status: "approved" });
+
+  await service.reopen(APPROVER, REQUEST_ID, { reason: "wrong person" });
+
+  const doc = store.registrations[0];
+  const last = doc.history[doc.history.length - 1];
+  assert.equal(last.status, "pending");
+  assert.equal(last.decidedBy, APPROVER);
+  assert.equal(last.reason, "wrong person");
+});
+
+test("a request already waiting cannot be reopened", async () => {
+  withApprover();
+  withPendingRequest();
+
+  await assert.rejects(
+    () => service.reopen(APPROVER, REQUEST_ID, {}),
+    (error) => error.statusCode === 409 || error.status === 409
+  );
+});
+
+test("an outsider cannot reopen a decision", async () => {
+  withUser(OUTSIDER, "junior");
+  withPendingRequest({ status: "rejected", rejectionReason: "blurred" });
+
+  await assert.rejects(
+    () => service.reopen(OUTSIDER, REQUEST_ID, {}),
+    (error) => error.statusCode === 403 || error.status === 403
+  );
+  assert.equal(
+    store.registrations[0].status,
+    "rejected",
+    "a refused reopen may not change the record"
+  );
+});
+
+test("reopening a request that does not exist is a 404", async () => {
+  withApprover();
+
+  await assert.rejects(
+    () => service.reopen(APPROVER, REQUEST_ID, {}),
+    (error) => error.statusCode === 404 || error.status === 404
+  );
+});
+
+test("the applicant is told their request is being looked at again", async () => {
+  withApprover();
+  withPendingRequest({ status: "rejected", rejectionReason: "blurred" });
+
+  await service.reopen(APPROVER, REQUEST_ID, { reason: "my mistake" });
+
+  const told = store.notifications.filter((entry) => entry.kind === "user");
+  assert.equal(told.length, 1);
+  assert.equal(String(told[0].payload.userId), APPLICANT);
+});
+
+test("reopening one's own approval is allowed, deciding it is still not", async () => {
+  withUser(APPROVER, "admin", [grant("attendance", COMPANY_A, ["update"])]);
+  withPendingRequest({ userId: APPROVER, status: "approved" });
+
+  const result = await service.reopen(APPROVER, REQUEST_ID, {});
+  assert.equal(result.registration.status, "pending");
+
+  await assert.rejects(
+    () => service.decide(APPROVER, REQUEST_ID, { approve: true }),
+    (error) => error.statusCode === 403 || error.status === 403
+  );
 });

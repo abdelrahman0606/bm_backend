@@ -20,6 +20,10 @@
     {
       "key": "confirmation_id",
       "value": ""
+    },
+    {
+      "key": "memory_id",
+      "value": ""
     }
   ],
   "auth": {
@@ -700,6 +704,820 @@
           ]
         },
         "description": "Takes back one `allow always`. With no body, takes back all of them. Without this, one tap is final for the life of the conversation."
+      }
+    },
+    {
+      "name": "Invite — a designer, by company name",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"invite a designer to Really Booking as a junior\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Invite — refused: a role above your own",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"invite somebody to Really Booking as a master\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Invitations — list them with their codes",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"which invitations are still open?\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Invitations — revoke one by its code",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"revoke invitation FA40C92D\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Fast path — a logo, with no model round trip",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"show me the logo of BM\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Fast path — the same in Arabic",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"هات لوجو شركة BM\",\n  \"locale\": \"ar\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Attendance — where do I stand today",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"check me in\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answered without a model round trip at all: the fast path matches this and every other first-person phrasing — \"حضرني\", \"سجل حضوري\", \"did I check in today?\" — straight to attendance_status, which changes nothing. Nothing naming another person matches, because reading somebody else's attendance is reading where they were.\n\nThe answer says whether anything is recorded, how far through the check-in they are, what the next step is, and whether face attendance is open to them — so the camera is never opened for a registration nobody has approved."
+      }
+    },
+    {
+      "name": "Attendance — check me in, in Arabic (no model)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"حضرني\",\n  \"locale\": \"en\",\n  \"platform\": \"android\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Runs check_in. Asks office or outside, or stops at the next step (collect_request)."
+      },
+      "response": []
+    },
+    {
+      "name": "Attendance — register my face",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"سجل وشي\",\n  \"locale\": \"en\",\n  \"platform\": \"android\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Stops for a face_enroll step, unless the face is already approved or waiting."
+      },
+      "response": []
+    },
+    {
+      "name": "Attendance — the registered face comes back",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"values\": {\n    \"face\": {\n      \"enrolled\": true,\n      \"photo\": null\n    }\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "Sends the registration for approval. Another approver decides it."
+      },
+      "response": []
+    },
+    {
+      "name": "Attendance — faces waiting for my approval",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"Which face registrations are waiting for my approval?\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "For an approver. Approving one asks for confirmation first."
+      },
+      "response": []
+    },
+    {
+      "name": "Attendance — offline, at the office (stops for the scan)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"I am at the office, check me in\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Comes back as `\"type\": \"collect_request\"` with `collect.steps` naming `qr_token`. Nothing has been written. The office code is on a wall and no amount of cleverness puts it in reach of this process, so the turn stops whatever the confirmation mode says — under `never` too.\n\nThe model is never shown the `qr_token` parameter: a model asked for one would write a plausible hex string, and that string would go to the lookup that decides whether somebody was in the building."
+      }
+    },
+    {
+      "name": "Attendance — from a desktop, with no camera to scan with",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"check me in from this computer\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "A PC has no camera, so there is no code for it to scan. `check_in_with_device` collects `device_identity` instead, and the enrolled machine is the proof: a Device Control record tied to one company and one employee, holding a secret handed out once. That cannot be forwarded in a chat message, which a photo of a QR code can.\n\nThe guard checks it is enrolled to **this** employee, in **this** company, active, and seen within ATTENDANCE_DEVICE_FRESHNESS_HOURS. The row records `verificationMethod: \"device\"` — its own value, not qr's, because the two prove different things and a list that called them both qr would hide which."
+      }
+    },
+    {
+      "name": "Attendance — the scanned code comes back",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"values\": {\n    \"qr_token\": \"{{scanned_qr_token}}\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "Answers a `collect_request`. **A completed set of steps is itself the approval** — somebody who has scanned the office code is not then asked whether they meant to — so there is no `approved` beside it. A *partial* set is not an approval at all.\n\nOnly parameters the question named are accepted, and each is read through its own kind's reader, which builds the value field by field. A `userId` or a `verified` sent alongside is not dropped so much as never copied."
+      }
+    },
+    {
+      "name": "Attendance — the face scan comes back",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"values\": {\n    \"face_scan\": {\n      \"similarity\": 0.94,\n      \"photo\": {\n        \"id\": \"{{photo_file_id}}\"\n      }\n    }\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "The image itself never comes here: the client sends it to the recognition service and passes on only the score and the stored record. A score outside 0–1 is refused here, and `registerFaceProfile` re-checks the registration approval and the score floor regardless — so a flattering number does not get past it either."
+      }
+    },
+    {
+      "name": "Attendance — the location fix finishes it",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"confirmationId\": \"{{confirmation_id}}\",\n  \"values\": {\n    \"location\": {\n      \"latitude\": 30.0444,\n      \"longitude\": 31.2357,\n      \"address\": \"Cairo, Egypt\"\n    }\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/confirm",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "confirm"
+          ]
+        },
+        "description": "The last of the three. Coordinates out of range are refused, the address is capped, and anything else in the object is left behind. After this the record reads as finished — `next_step: \"done\"` — and asking again says so rather than starting over."
+      }
+    },
+    {
+      "name": "Attendance — mint the office code (authority required)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"generate the attendance code for the office\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Gated on the authority Attendance already uses for its own decisions: an `attendance:update` grant on the company, being its creator, or master. Whoever can mint one decides who counts as having been at the office.\n\nThat gate is **not** staged behind ACCESS_ENFORCE, unlike every scope check here. `POST /attendance/qr` has no check at all — not a staged-off one, a missing one, marked TODO in the route — so staging with it would mean minting office codes for anybody with an account. **The route is still open:** the assistant refuses, the route does not."
+      }
+    },
+    {
+      "name": "Attendance — somebody else's records",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"chatId\": \"{{chat_id}}\",\n  \"message\": \"show me Sara Nabil's attendance this month\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Resolved in the one call: the tool searches for the employee itself rather than listing users first. An ambiguous name is a question, not a guess, and nothing is read until it is settled — reading the wrong person's attendance is reading where they were and when. Authority over their company is checked by `attendanceService`, whichever door the read came in by."
+      }
+    },
+    {
+      "name": "WhatsApp — send to a name (asks first)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"send Ahmed Ali on WhatsApp: I will be 10 minutes late\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answers with a confirmation_request naming the person, their number and the exact text. Nothing is sent until POST /ai/confirm approves it, and approving sends a real message."
+      }
+    },
+    {
+      "name": "WhatsApp — send to a number, in Arabic",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"ابعت رسالة واتساب للرقم 01012345678 وقول له الاجتماع الساعة 5\",\n  \"locale\": \"ar\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "A local number is read with the default country code (WHATSAPP_DEFAULT_COUNTRY_CODE on the WhatsApp service, 20 if unset)."
+      }
+    },
+    {
+      "name": "WhatsApp — which accounts can I send from",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"which WhatsApp accounts do I have linked?\",\n  \"locale\": \"en\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Reads only."
+      }
+    },
+    {
+      "name": "Schedule — a reminder in five minutes",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"remind me in 5 minutes to call Ahmed\",\n  \"locale\": \"en\",\n  \"timeZone\": \"Africa/Cairo\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Saved and answered; the notification comes in five minutes."
+      }
+    },
+    {
+      "name": "Schedule — a WhatsApp message in five minutes (asks first)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"ابعت لأحمد على الواتساب بعد 5 دقايق إني هتأخر\",\n  \"locale\": \"en\",\n  \"timeZone\": \"Africa/Cairo\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Comes back as a confirmation naming the person, the words and the time. Approving it really sends the message then."
+      }
+    },
+    {
+      "name": "Schedule — what do I have scheduled",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"what do I have scheduled?\",\n  \"locale\": \"en\",\n  \"timeZone\": \"Africa/Cairo\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Then \"cancel the first one\"."
+      }
+    },
+    {
+      "name": "Fast path — every company, with no model round trip",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"هات لي كل الشركات\",\n  \"locale\": \"ar\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Answered by the backend itself. The names and ids it finds are remembered."
+      }
+    },
+    {
+      "name": "Memory — from now on",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{token}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"افتكر إني عايز الردود قصيرة وبالعربي\",\n  \"locale\": \"ar\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/ai/message",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "message"
+          ]
+        },
+        "description": "Kept by remember_this and followed in every later conversation."
+      }
+    },
+    {
+      "name": "Memory — what it remembers",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/ai/memory?kind=entity",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "memory"
+          ],
+          "query": [
+            {
+              "key": "kind",
+              "value": "entity"
+            }
+          ]
+        },
+        "description": "kind is entity, fact or skill; leave it out for all three."
+      }
+    },
+    {
+      "name": "Memory — forget one",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{base_url}}/ai/memory/{{memory_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "memory",
+            "{{memory_id}}"
+          ]
+        },
+        "description": "Only the memory. The company or person it is about is untouched."
+      }
+    },
+    {
+      "name": "Memory — forget everything",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{base_url}}/ai/memory",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "ai",
+            "memory"
+          ]
+        },
+        "description": "Clears what the assistant remembers about the caller."
       }
     }
   ]

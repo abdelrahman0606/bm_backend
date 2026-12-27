@@ -83,6 +83,15 @@ const aiMessageSchema = new mongoose.Schema(
       default: true,
     },
 
+    /**
+     * An answer the application gave without asking the model. A provider that
+     * keeps the conversation itself has not heard it, and is told next time.
+     */
+    direct: {
+      type: Boolean,
+      default: false,
+    },
+
     /** Shown as a failure in the chat rather than as an answer. */
     isError: {
       type: Boolean,

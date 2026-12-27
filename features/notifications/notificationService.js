@@ -2,6 +2,7 @@ const NotificationModel = require("./notificationModel");
 const firebaseService = require("./firebaseService");
 const UserModel = require("../users/userModel");
 const ApiError = require("../../utils/apiError");
+const { getEventDispatcher, EVENT_TYPES } = require("../../core/events/eventDispatcher");
 
 class NotificationService {
   /**
@@ -51,8 +52,12 @@ class NotificationService {
         metadata,
       });
     } else {
-      // Construct an in-memory representation for FCM
-      notification = {
+      // Construct an in-memory representation for FCM.
+      //
+      // toObject() returns the fields alone. `return this` handed the helper
+      // back as part of its own result, so the notification that went to FCM
+      // and to the socket carried a `toObject` member of its own.
+      const fields = {
         companyId,
         userId,
         type,
@@ -64,8 +69,8 @@ class NotificationService {
         createdBy,
         action,
         metadata,
-        toObject: function () { return this; }
       };
+      notification = { ...fields, toObject: () => ({ ...fields }) };
     }
 
     // Send push notification if user has tokens
@@ -78,12 +83,22 @@ class NotificationService {
       });
     }
 
-    // Dispatch realtime websocket notification if gateway is initialized
-    if (global.socketGateway) {
-      global.socketGateway.sendToUser(targetUser.id || targetUser._id.toString(), "new_notification", {
-        notification: notification.toObject ? notification.toObject() : notification
-      });
-    }
+    // Through the dispatcher, like every other feature, because it is the
+    // dispatcher that builds the envelope the clients read (id, type, action,
+    // version, createdAt, payload). Calling the gateway straight put the event
+    // name where the envelope belongs and the notification where the options
+    // belong, so what went on the wire was `emit("event", "new_notification")`:
+    // a bare word the client could not parse, and a notification nobody ever
+    // received.
+    //
+    // The payload is the notification itself, not wrapped: the Flutter handler
+    // reads it as `NotificationModel.fromJson(event.payload)`.
+    getEventDispatcher().sendToUser(
+      String(targetUser.id || targetUser._id),
+      EVENT_TYPES.NOTIFICATION,
+      notification.toObject ? notification.toObject() : notification,
+      { action: "notification.created" },
+    );
 
     return notification;
   }
