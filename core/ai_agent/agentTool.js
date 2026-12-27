@@ -11,6 +11,8 @@
  * handler. That is what lets the tools live with the feature that owns them.
  */
 
+const { DEVICE_STEPS, isDeviceStep } = require("./agentDeviceStep");
+
 /**
  * The JSON types a tool parameter can take.
  *
@@ -32,6 +34,17 @@ const PARAM_TYPES = Object.freeze({
    * the key — see core/ai_agent/agentAttachment.js.
    */
   ATTACHMENT: "attachment",
+  /**
+   * Something only the person's device can produce: a scanned code, a face
+   * scan, a location fix.
+   *
+   * Unlike every other type, this one is **not shown to the model at all**.
+   * See core/ai_agent/agentDeviceStep.js for why: a model asked for a QR
+   * token writes a plausible one, and that string would go to the lookup
+   * that decides whether somebody was at the office. The run suspends and
+   * the client supplies it instead.
+   */
+  DEVICE: "device",
 });
 
 const PARAM_TYPE_LABELS = Object.freeze({
@@ -42,6 +55,7 @@ const PARAM_TYPE_LABELS = Object.freeze({
   [PARAM_TYPES.STRING_LIST]: "array of strings",
   [PARAM_TYPES.OBJECT]: "object",
   [PARAM_TYPES.ATTACHMENT]: "the key of an attached file",
+  [PARAM_TYPES.DEVICE]: "supplied by the device",
 });
 
 /** Values a model writes into a parameter it has no value for. */
@@ -151,27 +165,66 @@ class ToolCall {
 /**
  * What running a tool produced.
  *
- * Two audiences, which is why there are two fields rather than one: `data`
- * goes back to the model and should be plain structured facts, `summary` is
- * the one line the person sees in the transcript.
+ * Three audiences, which is why there are three fields rather than one:
+ *
+ *   - `data` goes back to the **model** and should be plain structured facts;
+ *   - `summary` is the one line the **person** sees in the transcript;
+ *   - `show` is for the **client**, and the model never sees it.
+ *
+ * The third exists because of files. Asked for a company's logo, the answer
+ * is a picture, and a picture is a file record with replicas and checksums in
+ * it — forty lines of JSON that the model can do nothing with, cannot
+ * usefully summarise, and would be charged for on every later turn of the
+ * conversation. Put in `data` it would crowd out the context; left out
+ * altogether there would be nothing to show. So it travels beside them both,
+ * and the service lifts it into the answer the way it lifts `navigate`.
  */
 class ToolOutcome {
-  constructor({ ok, summary, data = null, error = null, cancelled = false, denied = false }) {
+  constructor({
+    ok,
+    summary,
+    data = null,
+    error = null,
+    cancelled = false,
+    denied = false,
+    show = null,
+    uncertain = false,
+    retryable = false,
+    next = null,
+    say = null,
+  } = {}) {
     this.ok = Boolean(ok);
     this.summary = String(summary ?? "");
     this.data = data;
     this.error = error;
     this.cancelled = Boolean(cancelled);
     this.denied = Boolean(denied);
+    this.show = show;
+    /**
+     * For a failure with nobody there to read it. `uncertain`: it may have
+     * been carried out all the same. `retryable`: nothing was changed, and the
+     * same call could succeed later.
+     */
+    this.uncertain = Boolean(uncertain);
+    this.retryable = Boolean(retryable) && !this.uncertain;
+    /**
+     * For a flow whose order is fixed. `next` is the call that follows this
+     * one, `{ tool, arguments }`, when there is nothing to decide about it;
+     * `say` is what to tell the person, `{ en, ar }`. The runner goes on by
+     * these alone. A model asked to repeat a known order takes seconds over
+     * each step, and sometimes stops half way and says it cannot.
+     */
+    this.next = next;
+    this.say = say;
     Object.freeze(this);
   }
 
-  static success({ summary, data = null }) {
-    return new ToolOutcome({ ok: true, summary, data });
+  static success({ summary, data = null, show = null, next = null, say = null }) {
+    return new ToolOutcome({ ok: true, summary, data, show, next, say });
   }
 
-  static failure(error, { summary } = {}) {
-    return new ToolOutcome({ ok: false, summary: summary ?? error, error });
+  static failure(error, { summary, uncertain = false, retryable = false, next = null, say = null } = {}) {
+    return new ToolOutcome({ ok: false, summary: summary ?? error, error, uncertain, retryable, next, say });
   }
 
   /**
@@ -203,7 +256,12 @@ class ToolOutcome {
     });
   }
 
-  /** The shape the model is shown. */
+  /**
+   * The shape the model is shown.
+   *
+   * `show` is deliberately absent: it is the client's, and a model that
+   * could read a file record would start quoting checksums into replies.
+   */
   toJSON() {
     return {
       ok: this.ok,
@@ -228,6 +286,8 @@ const defineParam = ({
   required = false,
   allowed = null,
   example = undefined,
+  device = null,
+  prompt = null,
 }) => {
   if (!name || typeof name !== "string") {
     throw new Error("A tool parameter needs a name.");
@@ -238,6 +298,19 @@ const defineParam = ({
   if (!PARAM_TYPE_LABELS[type]) {
     throw new Error(`Parameter "${name}" has an unknown type "${type}".`);
   }
+  // Checked at definition time, because the failure it prevents is silent:
+  // a device parameter with no kind is left out of the catalogue like every
+  // device parameter, and then nothing ever fills it. The tool would simply
+  // never work, and the first sign of it would be a stuck conversation.
+  if (type === PARAM_TYPES.DEVICE && !isDeviceStep(device)) {
+    throw new Error(
+      `Parameter "${name}" is a device step and needs a known kind: ` +
+        `${Object.values(DEVICE_STEPS).join(", ")}.`,
+    );
+  }
+  if (device !== null && type !== PARAM_TYPES.DEVICE) {
+    throw new Error(`Parameter "${name}" names a device kind but is not a device step.`);
+  }
   return Object.freeze({
     name,
     description,
@@ -245,6 +318,13 @@ const defineParam = ({
     required: Boolean(required),
     allowed: Array.isArray(allowed) && allowed.length > 0 ? Object.freeze([...allowed]) : null,
     example,
+
+    /** Which device capability fills this, for a DEVICE parameter. */
+    device: type === PARAM_TYPES.DEVICE ? device : null,
+
+    /** What the person is asked to do, overriding the kind's own wording. */
+    // One text, or one per language as `{ en, ar }`.
+    prompt: (typeof prompt === "string" ? prompt.trim() : prompt) || null,
   });
 };
 
@@ -269,6 +349,8 @@ const defineTool = ({
   writes = false,
   risk = null,
   confirmation = null,
+  allowance = null,
+  prepare = null,
   gate = null,
   deniedReason = null,
   category = null,
@@ -283,6 +365,12 @@ const defineTool = ({
   }
   if (typeof handler !== "function") {
     throw new Error(`Tool "${name}" needs a handler.`);
+  }
+  // Only a write is ever asked about, so a risk or a question on anything else
+  // is one that never fires: the tool runs unasked while reading as if it were
+  // careful. That is how invitations came to be created without a question.
+  if (!writes && (risk !== null || confirmation !== null)) {
+    throw new Error(`Tool "${name}" has a risk or a confirmation but is not marked \`writes\`.`);
   }
 
   const params = parameters.map((param) =>
@@ -327,6 +415,24 @@ const defineTool = ({
     confirmation,
 
     /**
+     * What "do not ask again" covers, as a function of the call. Left out, it
+     * covers the tool. For one that carries out others, that would be all of
+     * them at once.
+     */
+    allowance,
+
+    /**
+     * Settles what a call refers to before the person is asked about it.
+     *
+     * For a call whose arguments are words - a name, "the sales group" - that
+     * have to become one particular thing first. Returns a `ToolCall` carrying
+     * what was found, which is what gets asked about, stored and run; or a
+     * `ToolOutcome` when it cannot be settled, which goes back to the model
+     * with nothing asked. It must not change anything.
+     */
+    prepare,
+
+    /**
      * Asked before the handler, so a tool the signed-in user has no grant for
      * is refused here rather than by the service. This is not the security
      * boundary — the services and the permission engine are — it keeps the
@@ -351,10 +457,16 @@ const describeTool = (tool) => ({
   ...(tool.category ? { category: tool.category } : {}),
   description: tool.description,
   writes: tool.writes,
-  parameters: tool.parameters.reduce((shape, param) => {
-    shape[param.name] = describeParam(param);
-    return shape;
-  }, {}),
+  // Device parameters are left out on purpose, not for brevity. A parameter
+  // the model cannot see is a parameter the model cannot invent, and for a
+  // scanned code or a location fix that is the whole safeguard. The tool's
+  // description is where the model is told the device will be asked.
+  parameters: tool.parameters
+    .filter((param) => param.type !== PARAM_TYPES.DEVICE)
+    .reduce((shape, param) => {
+      shape[param.name] = describeParam(param);
+      return shape;
+    }, {}),
 });
 
 /**
@@ -365,7 +477,15 @@ const describeTool = (tool) => ({
  * observation it can act on, instead of a crash.
  */
 const validateCall = (tool, call) => {
-  const known = new Set(tool.parameters.map((param) => param.name));
+  // Device parameters are deliberately absent from `known`, so a model that
+  // writes one is told it is an unknown parameter and tries again without
+  // it. Treating it as known would let a made-up QR token sit in the
+  // arguments until something read it.
+  const known = new Set(
+    tool.parameters
+      .filter((param) => param.type !== PARAM_TYPES.DEVICE)
+      .map((param) => param.name),
+  );
   const unknown = Object.keys(call.arguments).filter((key) => !known.has(key));
   const problems = [];
 
@@ -374,6 +494,11 @@ const validateCall = (tool, call) => {
   }
 
   tool.parameters.forEach((param) => {
+    // A device parameter is never the model's to fill, so it is never
+    // missing from the model's point of view. Whether it has been collected
+    // is the runner's question, asked just before the handler runs.
+    if (param.type === PARAM_TYPES.DEVICE) return;
+
     // Asked in the parameter's own type. `getString` returns null for
     // anything object-shaped, so a model that sent a proper JSON array for a
     // list — which is exactly what the prompt asks it for — was told it had
@@ -409,9 +534,12 @@ const validateCall = (tool, call) => {
 };
 
 /** The sentence the person is shown when a tool needs their word first. */
-const confirmationTextOf = (tool, call) => {
+const confirmationTextOf = (tool, call, language = null) => {
   if (typeof tool.confirmation === "function") {
-    const text = tool.confirmation(call);
+    // One text, or one per language as `{ en, ar }`.
+    const said = tool.confirmation(call);
+    const arabic = String(language || "").toLowerCase().startsWith("ar");
+    const text = said && typeof said === "object" ? (arabic && said.ar) || said.en : said;
     if (text && String(text).trim()) return String(text).trim();
   }
   return `${tool.name} — ${JSON.stringify(call.arguments)}`;

@@ -72,6 +72,10 @@ const riskOf = (tool, call) => {
   return tool.writes ? RISK.HIGH : RISK.LOW;
 };
 
+/** The name a standing "do not ask again" is kept under for this call. */
+const allowanceOf = (tool, call) =>
+  typeof tool.allowance === "function" ? tool.allowance(call) : tool.name;
+
 /**
  * What the user wants to be asked about, for one chat.
  *
@@ -101,7 +105,7 @@ class ConfirmationPolicy {
   requiresConfirmation(tool, call) {
     if (!tool || !tool.writes) return false;
     if (this.mode === CONFIRM_MODES.NEVER) return false;
-    if (this.allowsWithoutAsking(tool.name)) return false;
+    if (this.allowsWithoutAsking(allowanceOf(tool, call))) return false;
     if (this.mode === CONFIRM_MODES.ALWAYS) return true;
     return riskOf(tool, call) === RISK.HIGH;
   }
@@ -154,5 +158,6 @@ module.exports = {
   ConfirmationPolicy,
   parseConfirmMode,
   riskOf,
+  allowanceOf,
   readConfirmAnswer,
 };

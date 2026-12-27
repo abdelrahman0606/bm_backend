@@ -125,6 +125,10 @@ const socialScheduler = require("./features/social_media/socialScheduler");
 // question in a sentence and never learns what it took to answer it. Which
 // model answers is `AI_PROVIDER` in config.env; see core/ai_agent.
 const aiAssistantRoute = require("./features/ai_assistant/aiAssistantRoute");
+// Scheduled tasks: anything to be done later, asked for by the app, another
+// service or the AI agent. One timer runs them all; see core/scheduler.
+const scheduledTaskRoute = require("./features/scheduled_tasks/scheduledTaskRoute");
+const scheduledTaskService = require("./features/scheduled_tasks/scheduledTaskService");
 
 const ApiError = require("./utils/apiError");
 const globalError = require("./middlewares/errorMiddleware");
@@ -214,6 +218,7 @@ app.use("/api/v1/social-public", socialPublicRoute);
 // own grants, because the assistant may reach exactly what the signed-in user
 // may reach — a tool closes over that actor and nothing is read from the body.
 app.use("/api/v1/ai", aiAssistantRoute);
+app.use("/api/v1/scheduled-tasks", scheduledTaskRoute);
 
 app.use((req, res, next) =>
   next(new ApiError(`Can't find this route: ${req.originalUrl}`, 400)),
@@ -287,6 +292,10 @@ const start = async () => {
   // reports whether this worker is actually active so the composer can say so
   // before somebody schedules a week of content.
   socialScheduler.start();
+
+  // Run scheduled tasks at their time, starting with any that came due while
+  // the server was down.
+  scheduledTaskService.start();
 };
 
 start().catch((err) => {
@@ -307,6 +316,9 @@ const shutdown = async (signal) => {
   timeManagementShareScheduler.stop();
   gmailScheduler.stop();
   socialScheduler.stop();
+  // Waits a moment for a task in the middle of running: one cut off here can
+  // only be reported as "may or may not have been done".
+  await scheduledTaskService.stop();
 
   // Every signed-in Chrome this feature opened. Left running they keep a
   // profile directory locked, and the next start cannot reuse it.

@@ -1,10 +1,48 @@
 const { ROLES, assistantMessage, toolMessage, userMessage } = require("./agentMessage");
 const { ToolCall, ToolOutcome, confirmationTextOf, validateCall } = require("./agentTool");
-const { ConfirmationPolicy, riskOf } = require("./agentPolicy");
+const { ConfirmationPolicy, RISK, riskOf, allowanceOf } = require("./agentPolicy");
+const { INTENTS, fastPathFor, languageOf } = require("./agentFastPath");
 const { resolveAttachments, attachmentSlots } = require("./agentAttachment");
+const {
+  deviceSlots,
+  pendingDeviceSteps,
+  resolveDeviceValues,
+  inLanguage,
+} = require("./agentDeviceStep");
 const { buildReminder, buildSystemPrompt } = require("./agentPrompt");
 const { parse } = require("./agentResponseParser");
 const { AgentProviderError } = require("./agentProvider");
+
+const STOPPED = {
+  en: "That step was not taken, so I stopped there. Ask again when you want to carry on.",
+  ar: "الخطوة دي ما اتعملتش، فوقفت هنا. اطلبها تاني لما تحب تكمّل.",
+};
+
+/** More steps than any fixed flow has. Past it something is going in circles. */
+const MAX_FOLLOWED = 6;
+
+/**
+ * An answer that blames the application: "the tool is not available in this
+ * session". A model behind a chat page sees no tools of its own there, and
+ * now and then takes that to mean these do not work.
+ */
+const CANNOT = new RegExp(
+  [
+    String.raw`\b(?:tools?|operations?|functions?|actions?)\b[^.!?]{0,80}\b(?:unavailable|(?:not|n['’]t)\s+(?:\w+\s+){0,2}(?:available|connected|accessible|exposed))`,
+    String.raw`(?:\bnot|n['’]t)\s+have\s+(?:access\s+to\s+)?(?:the|a|any|that|this)\s+(?:\w+\s+){0,2}(?:tool|operation)`,
+    String.raw`(?:[أا]دا[ةه]|[أا]دوات|عملي[ةه]|وظيف[ةه])[^.!؟]{0,80}(?:غير|مش|ليست)\s+(?:متاح|واصل|متصل|شغال|مفعل|متوفر)`,
+    String.raw`(?:غير|مش)\s+(?:متاح|واصل|متصل|متوفر)\S*[^.!؟]{0,80}(?:[أا]دا[ةه]|عملي[ةه]|الجلس[ةه])`,
+  ].join("|"),
+  "iu",
+);
+const saysItCannot = ({ reply, thought }) => CANNOT.test(String(reply || "")) || CANNOT.test(String(thought || ""));
+
+const NOT_SO =
+  "That was not shown to the user, because it is not so. Every operation on the " +
+  'list works in this conversation: name it in "action" and the application runs ' +
+  "it, opening the camera or the scanner itself when one is needed. Call the one " +
+  "that does what was asked. Only if none of them does, say plainly what cannot " +
+  "be done, without blaming a tool or the session.";
 
 /**
  * The loop that turns a sentence into operations in the application.
@@ -49,6 +87,7 @@ class AgentRunner {
     policy = null,
     attachments = [],
     uploads = {},
+    collected = {},
   }) {
     if (!provider) throw new Error("AgentRunner needs a provider.");
     if (!registry) throw new Error("AgentRunner needs a tool registry.");
@@ -107,6 +146,17 @@ class AgentRunner {
      * the model: see agentAttachment.js.
      */
     this.uploads = uploads && typeof uploads === "object" ? uploads : {};
+
+    /**
+     * What the device returned for a step the previous turn stopped on: a
+     * scanned code, a face scan, a location fix — keyed by the parameter
+     * that asked for it.
+     *
+     * Like `uploads`, this comes from the client and nowhere else, and like
+     * `uploads` it is read only for parameters the stored call actually
+     * declared. See core/ai_agent/agentDeviceStep.js.
+     */
+    this.collected = collected && typeof collected === "object" ? collected : {};
   }
 
   /**
@@ -128,6 +178,133 @@ class AgentRunner {
    *   `"needs_confirmation"` or `"failed"`, and `appended` is every new line
    *   the turn produced, in order, for the caller to store.
    */
+  /**
+   * The answer to a plain request, or null to go on and ask the model.
+   *
+   * Runs the tool the sentence names and hands its summary back as the reply.
+   * Three things make that safe to do without a model in the loop:
+   *
+   *  - the fast path only ever matches a **read**, so the worst a wrong match
+   *    can do is answer the wrong question, which the person can see;
+   *  - the tool goes through the registry with this run's own actor, so its
+   *    gate and its permissions are the ones the model would have met;
+   *  - a tool that needs confirmation is refused here and left to the model,
+   *    because a confirmation has to be asked, and asking is the model's job.
+   *
+   * The step is recorded and the observation appended either way, so the
+   * transcript reads the same as a turn that went the long way round and a
+   * follow-up question picks up from it normally.
+   */
+  async _fastPath({ text, previous, append, steps, signal, language }) {
+    const guess = fastPathFor(text, { previous });
+    if (!guess) return null;
+
+    const tool = this.registry.find(guess.tool);
+    if (!tool) return null;
+
+    // A write never reaches here, but the check is cheap and the cost of
+    // being wrong about it is not. Anything that declares a risk, or that
+    // wants a sentence put to the person, goes to the model.
+    const call = new ToolCall(tool.name, guess.arguments);
+    if (riskOf(tool, call) === RISK.HIGH || typeof tool.confirmation === "function") {
+      return null;
+    }
+
+    const invalid = validateCall(tool, call);
+    if (invalid) return null;
+
+    // The same gate the loop applies, with this run's own actor behind it.
+    if (typeof tool.gate === "function" && !(await tool.gate(call))) return null;
+
+    // A file cannot be fetched from here, so a call that wants one is the
+    // model's to ask about. See the note on needsUpload in the loop.
+    if (attachmentSlots({ tool, args: call.arguments }).length > 0) return null;
+
+    // Nor can a camera or a GPS fix. A tool with a device step has to stop
+    // and ask the client for it, and stopping is a conversation — which is
+    // the model's to run, not a matcher's.
+    if (deviceSlots(tool).length > 0) return null;
+
+    // And a call that has to be settled first may come back as a question.
+    if (typeof tool.prepare === "function") return null;
+
+    this._emit({ type: "thinking", step: 1, direct: true });
+    const outcome = await this._invoke(tool, call, { signal });
+    steps.push({ tool: tool.name, arguments: call.arguments, outcome });
+    append(this._observation(tool.name, outcome));
+
+    const followed = await this._follow({ outcome, append, steps, signal, language });
+    if (followed) return followed;
+
+    // A tool that failed, or whose result is not a plain answer, is handed
+    // to the model rather than reported as the answer: "no company matched
+    // that name" is the start of a conversation, not the end of one. The
+    // observation above is already appended, so the model picks up from the
+    // result instead of fetching it again.
+    if (!outcome.ok) return null;
+
+    const intent = INTENTS.find((candidate) => candidate.name === guess.intent);
+    const reply =
+      typeof intent?.reply === "function"
+        ? intent.reply(outcome, { locale: languageOf(text) || this.context()?.locale })
+        : null;
+    if (!reply) return null;
+
+    // Said in the transcript like any other answer, so it is still there when
+    // the chat is opened again. Marked, because the model did not say it: one
+    // that keeps the conversation on its side has yet to be told.
+    return this._sayDirectly(reply, append);
+  }
+
+  /** An answer the application gives itself. */
+  _sayDirectly(reply, append) {
+    append({ ...assistantMessage(JSON.stringify({ action: null, reply })), direct: true });
+    this._emit({ type: "answered", reply });
+    return { status: "answered", reply, confirmation: null, stepsUsed: 0 };
+  }
+
+  /**
+   * Goes on from an outcome that says what comes next, for as long as they do.
+   *
+   * Every call made here meets what the model's own would: the catalogue, the
+   * validation, the gate, `prepare`, and the stop for a confirmation, a file
+   * or the device. All that is skipped is asking which one comes next.
+   *
+   * @returns {Promise<object|null>} The end of the turn, or null when there is
+   *   something to decide after all, which is the model's to do.
+   */
+  async _follow({ outcome, append, steps, signal, language }) {
+    let current = outcome;
+    for (let hop = 0; hop < MAX_FOLLOWED; hop += 1) {
+      const words = inLanguage(current.say, language);
+      if (!current.next) return words ? this._sayDirectly(words, append) : null;
+
+      const tool = this.registry.find(current.next.tool);
+      if (!tool) return null;
+      let call = new ToolCall(tool.name, current.next.arguments || {});
+      if (validateCall(tool, call)) return null;
+      if (typeof tool.gate === "function" && !(await tool.gate(call))) return null;
+
+      append({
+        ...assistantMessage(JSON.stringify({ action: call.tool, parameters: call.arguments, reply: null })),
+        direct: true,
+      });
+
+      const prepared = typeof tool.prepare === "function" ? await this._prepare(tool, call) : call;
+      if (prepared instanceof ToolOutcome) {
+        current = prepared;
+      } else {
+        call = prepared;
+        const stop = this._suspend({ tool, call, language, lead: words });
+        if (stop) return { ...stop, stepsUsed: 0 };
+        current = await this._invoke(tool, call, { signal });
+      }
+      steps.push({ tool: tool.name, arguments: call.arguments, outcome: current });
+      append(this._observation(tool.name, current));
+    }
+    return null;
+  }
+
   async run({ transcript = [], input, conversationRef = null, signal = null } = {}) {
     if (!input || !input.kind) throw new Error("AgentRunner.run needs an input.");
 
@@ -145,6 +322,8 @@ class AgentRunner {
     const reminder = buildReminder({
       registry: this.registry,
       withCatalogue: this.provider.keepsConversation === true,
+      localTime: this.context()?.extra?.user_local_time ?? null,
+      memory: this.context()?.memory ?? null,
     });
 
     const history = this._trim(transcript);
@@ -154,6 +333,11 @@ class AgentRunner {
 
     /** The transcript as the provider sees it: history plus what we appended. */
     const conversation = () => [...history, ...appended];
+
+    const lastOf = (role) => history.findLast((message) => message.role === role)?.content || "";
+    const language =
+      languageOf(input.kind === "user" ? String(input.text ?? "") : lastOf(ROLES.USER)) || this.context()?.locale;
+    let corrected = false;
 
     const append = (message) => {
       appended.push(message);
@@ -170,11 +354,28 @@ class AgentRunner {
         return this._failure("There was nothing to ask.", { appended, steps, ref });
       }
       append(userMessage(text));
+
+      // ── Before the model is asked anything ───────────────────────────────
+      // A plain request can be answered without a round trip at all. The
+      // whole turn happens in this process; when the sentence is
+      // unmistakable there is nothing for a model to work out.
+      //
+      // Only reads, and only the unmistakable ones — see
+      // core/ai_agent/agentFastPath.js. A miss returns null and the turn
+      // continues below exactly as it did before, so this can only ever skip
+      // work, never change an answer.
+      const direct = await this._fastPath({
+        text,
+        previous: lastOf(ROLES.ASSISTANT),
+        append,
+        steps,
+        signal,
+        language,
+      });
+      if (direct) return { ...direct, appended, steps, conversationRef: ref };
     } else if (input.kind === "confirmation") {
-      const resumed = await this._resume({ input, append, steps, signal });
-      if (resumed && resumed.status === "failed") {
-        return { ...resumed, appended, steps, conversationRef: ref, stepsUsed: 0 };
-      }
+      const resumed = await this._resume({ input, append, steps, signal, language });
+      if (resumed) return { ...resumed, appended, steps, conversationRef: ref, stepsUsed: 0 };
     } else {
       throw new Error(`Unknown agent input kind "${input.kind}".`);
     }
@@ -195,10 +396,7 @@ class AgentRunner {
         raw = reply.text;
         if (reply.conversationRef) ref = reply.conversationRef;
       } catch (error) {
-        const message =
-          error instanceof AgentProviderError
-            ? error.message
-            : `The assistant could not be reached: ${error.message}`;
+        const message = this._providerFailure(error);
         this._emit({ type: "error", message });
         return this._failure(message, { appended, steps, ref, stepsUsed: step });
       }
@@ -216,6 +414,14 @@ class AgentRunner {
           return this._failure(message, { appended, steps, ref, stepsUsed: step });
         }
         append(assistantMessage(decision.raw));
+
+        // It gave up without trying. Told once; if it says so again, there may
+        // really be nothing on the list for this.
+        if (!corrected && steps.every((done) => done.outcome.ok) && saysItCannot(decision)) {
+          corrected = true;
+          append(this._observation("application", ToolOutcome.failure(NOT_SO)));
+          continue;
+        }
         this._emit({ type: "answered", reply });
         return {
           status: "answered",
@@ -230,7 +436,7 @@ class AgentRunner {
 
       // ── The model asked for a tool ───────────────────────────────────────
       const name = decision.action;
-      const call = new ToolCall(name, decision.parameters);
+      let call = new ToolCall(name, decision.parameters);
       const tool = this.registry.find(name);
 
       // The model's turn goes in before the observation, so the next round
@@ -263,51 +469,28 @@ class AgentRunner {
         continue;
       }
 
-      // What this call needs uploaded before it can run. Worked out here,
-      // while the tool's declaration is in hand, so the client never has to
-      // know which parameters mean a file.
-      const slots = attachmentSlots({ tool, args: call.arguments });
-
-      // A call that needs a file always stops, whatever the mode says.
-      //
-      // Not because it is risky — it may be the most ordinary edit there is —
-      // but because answering the question is the only moment the file goes
-      // up: the bytes are on the person's device and nothing on this server
-      // can fetch them. Under "smart" or "never" such a call would otherwise
-      // run straight away, find no file, and fail with "the file has not been
-      // uploaded" — a change that could never succeed, however many times it
-      // was tried. One tap is the price of the file, and the card says so.
-      const needsUpload = slots.some(
-        (slot) => !Object.prototype.hasOwnProperty.call(this.uploads, slot.key),
-      );
-
-      // A write that the policy wants asked about stops the turn here.
-      // Nothing has run; the caller stores the call and asks the person.
-      if (needsUpload || this.policy.requiresConfirmation(tool, call)) {
-        const message = confirmationTextOf(tool, call);
-        this._emit({ type: "needs_confirmation", tool: tool.name, message });
-        return {
-          status: "needs_confirmation",
-          reply: message,
-          confirmation: {
-            tool: tool.name,
-            arguments: call.arguments,
-            message,
-            summary: decision.thought || null,
-            risk: riskOf(tool, call),
-            // What the client must upload before this call can run.
-            attachments: slots,
-          },
-          appended,
-          steps,
-          conversationRef: ref,
-          stepsUsed: step,
-        };
+      if (typeof tool.prepare === "function") {
+        const prepared = await this._prepare(tool, call);
+        if (prepared instanceof ToolOutcome) {
+          this._emit({ type: "tool_finished", tool: tool.name, outcome: prepared });
+          steps.push({ tool: tool.name, arguments: call.arguments, outcome: prepared });
+          append(this._observation(tool.name, prepared));
+          const settled = await this._follow({ outcome: prepared, append, steps, signal, language });
+          if (settled) return { ...settled, appended, steps, conversationRef: ref, stepsUsed: step };
+          continue;
+        }
+        call = prepared;
       }
+
+      const stop = this._suspend({ tool, call, language, summary: decision.thought || null });
+      if (stop) return { ...stop, appended, steps, conversationRef: ref, stepsUsed: step };
 
       const outcome = await this._invoke(tool, call);
       steps.push({ tool: tool.name, arguments: call.arguments, outcome });
       append(this._observation(tool.name, outcome));
+
+      const followed = await this._follow({ outcome, append, steps, signal, language });
+      if (followed) return { ...followed, appended, steps, conversationRef: ref, stepsUsed: step };
     }
 
     // Out of steps. The transcript still holds everything the tools returned,
@@ -320,10 +503,83 @@ class AgentRunner {
   }
 
   /**
+   * The end of the turn, for a call that cannot run yet, or null when it can.
+   * `lead` is what to say above a device step. A confirmation always asks in
+   * its own tool's words.
+   */
+  _suspend({ tool, call, language = null, lead = null, summary = null }) {
+    // What this call needs uploaded before it can run. Worked out here,
+    // while the tool's declaration is in hand, so the client never has to
+    // know which parameters mean a file.
+    const slots = attachmentSlots({ tool, args: call.arguments });
+
+    // A call that needs a file always stops, whatever the mode says.
+    //
+    // Not because it is risky — it may be the most ordinary edit there is —
+    // but because answering the question is the only moment the file goes
+    // up: the bytes are on the person's device and nothing on this server
+    // can fetch them. Under "smart" or "never" such a call would otherwise
+    // run straight away, find no file, and fail with "the file has not been
+    // uploaded" — a change that could never succeed, however many times it
+    // was tried. One tap is the price of the file, and the card says so.
+    const needsUpload = slots.some(
+      (slot) => !Object.prototype.hasOwnProperty.call(this.uploads, slot.key),
+    );
+
+    // What this call needs the device to go and do before it can run.
+    //
+    // Always stops, for exactly the reason an upload does: the value is
+    // not here and nothing in this process can fetch it. A scanned code
+    // cannot be guessed, a face cannot be photographed from a server, and
+    // a location fix is a radio reading. Running anyway would mean failing
+    // with "no code was scanned" however many times it was tried.
+    //
+    // Not a confirmation, though it suspends like one. The person is not
+    // being asked whether to proceed — scanning the code *is* proceeding —
+    // so the client is told what the device must do rather than shown a
+    // yes/no. Answering with a value is the consent.
+    // `collected: {}` deliberately: anything the client sent came with the
+    // answer to a *previous* step, and reusing one scan for a second
+    // check-in is exactly the thing that must not happen.
+    const needsDevice = pendingDeviceSteps({ tool, collected: {}, language });
+
+    // A write that the policy wants asked about stops the turn here.
+    // Nothing has run; the caller stores the call and asks the person.
+    if (needsDevice.length > 0 || needsUpload || this.policy.requiresConfirmation(tool, call)) {
+      const asked = needsDevice.map((step) => step.prompt).join(" ");
+      const message =
+        asked && typeof tool.confirmation !== "function" ? lead || asked : confirmationTextOf(tool, call, language);
+      this._emit({ type: "needs_confirmation", tool: tool.name, message });
+      return {
+        status: "needs_confirmation",
+        reply: message,
+        confirmation: {
+          tool: tool.name,
+          arguments: call.arguments,
+          // Those the tool declares: what `prepare` pinned is for the
+          // handler, and the message already says it in words.
+          shownArguments: Object.fromEntries(
+            Object.entries(call.arguments).filter(([key]) => tool.parameters.some((p) => p.name === key)),
+          ),
+          allowance: allowanceOf(tool, call),
+          message,
+          summary,
+          risk: riskOf(tool, call),
+          // What the client must upload before this call can run.
+          attachments: slots,
+          // What the device must go and do before this call can run.
+          collect: needsDevice,
+        },
+      };
+    }
+    return null;
+  }
+
+  /**
    * Puts the approved — or refused — tool result into the transcript, so the
    * loop below carries on from an observation rather than a question.
    */
-  async _resume({ input, append, steps, signal }) {
+  async _resume({ input, append, steps, signal, language }) {
     const stored = input.call || {};
     const call = new ToolCall(stored.tool, stored.arguments || {});
     const tool = this.registry.find(call.tool);
@@ -348,7 +604,8 @@ class AgentRunner {
       const outcome = ToolOutcome.cancelled();
       this._emit({ type: "tool_finished", tool: tool.name, outcome });
       append(this._observation(tool.name, outcome));
-      return null;
+      // A scanner that was closed needs no thinking about.
+      return deviceSlots(tool).length > 0 ? this._sayDirectly(inLanguage(STOPPED, language), append) : null;
     }
 
     // The gate is asked again. The grant may have been taken away between the
@@ -360,10 +617,54 @@ class AgentRunner {
       return null;
     }
 
-    const outcome = await this._invoke(tool, call, { signal });
+    // The device's answer joins the call here, after the gate and before
+    // the handler. The stored arguments are the model's; these are the
+    // client's, kept apart until this moment so neither can stand in for the
+    // other.
+    const device = resolveDeviceValues({
+      tool,
+      args: call.arguments,
+      collected: this.collected,
+    });
+
+    if (device.missing.length > 0 || device.problems.length > 0) {
+      // A step the device did not complete. Reported as an observation
+      // rather than thrown, so the turn ends in a sentence the person can
+      // act on — and the problem text is the kind's own, which says what
+      // went wrong rather than that something did.
+      const said =
+        device.problems.length > 0
+          ? device.problems.map((entry) => entry.problem).join("; ")
+          : device.missing.map((slot) => slot.prompt).join(" ");
+      const outcome = ToolOutcome.failure(
+        `This did not run: ${said}. Ask the user to try that step again.`,
+      );
+      this._emit({ type: "tool_finished", tool: tool.name, outcome });
+      append(this._observation(tool.name, outcome));
+      return null;
+    }
+
+    const effective =
+      device.args === call.arguments ? call : new ToolCall(call.tool, device.args);
+
+    const outcome = await this._invoke(tool, effective, { signal });
+    // The step records the model's arguments, not the device's values: a
+    // face scan and a location fix are not things to write into a
+    // transcript, and the transcript is what the next turn is built from.
     steps.push({ tool: tool.name, arguments: call.arguments, outcome });
     append(this._observation(tool.name, outcome));
-    return null;
+    return this._follow({ outcome, append, steps, signal, language });
+  }
+
+  /** Runs a tool's `prepare`, holding it to the two answers it may give. */
+  async _prepare(tool, call) {
+    try {
+      const prepared = await tool.prepare(call);
+      if (prepared instanceof ToolOutcome || prepared instanceof ToolCall) return prepared;
+      return ToolOutcome.failure(`${tool.name} could not work out what this refers to.`);
+    } catch (error) {
+      return ToolOutcome.failure(`${tool.name} failed: ${error.message}`);
+    }
   }
 
   async _invoke(tool, call, { signal = null } = {}) {
@@ -411,6 +712,34 @@ class AgentRunner {
 
     this._emit({ type: "tool_finished", tool: tool.name, outcome });
     return outcome;
+  }
+
+  /**
+   * What to tell the person when the model service did not answer.
+   *
+   * A sentence the provider wrote for this purpose is used as it stands. One
+   * it copied out of the service's own answer is quoted and framed, because
+   * it was not written for a person and may not even be a sentence: a service
+   * whose own code throws answers with whatever its runtime said, and
+   * `_0x5696a4 is not defined` from a minified build, dropped into the reply,
+   * reads as the assistant's answer to the question.
+   *
+   * The text is kept rather than swallowed. Whoever is looking at this is
+   * usually the person who can fix the service, and a sentence that said only
+   * "something went wrong" would cost them the one clue there is.
+   */
+  _providerFailure(error) {
+    if (!(error instanceof AgentProviderError)) {
+      return `The assistant could not be reached: ${error.message}`;
+    }
+    if (!error.remote) return error.message;
+
+    const name = error.provider ? ` (${error.provider})` : "";
+    return (
+      `The assistant service${name} did not answer: "${error.message}". ` +
+      "That is an error from inside the service, not an answer to the " +
+      "question. Nothing was changed."
+    );
   }
 
   _observation(toolName, outcome) {

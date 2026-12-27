@@ -4,6 +4,7 @@ const User = require("../users/userModel");
 const ApiError = require("../../utils/apiError");
 const engine = require("../../core/access/permissionEngine");
 const { scopeEnforced } = require("../../core/access/accessConfig");
+const { searchFilter, rankByRelevance } = require("../../core/search/textSearch");
 
 /**
  * Whether `actor` may reach the company `id` for `action`.
@@ -96,9 +97,13 @@ exports.getCompanies = async (query = {}, userId, actor = null) => {
   // that come back short.
   filter.isDeleted = { $ne: true };
 
-  if (search) {
-    filter.title = { $regex: search, $options: "i" };
-  }
+  // Every word somewhere in the name or the description, in any order, with
+  // Arabic spellings treated as the same word and everything typed escaped
+  // first. See core/search/textSearch.js for why each of those is needed.
+  //
+  // Collected rather than assigned: the scope conditions below also use
+  // `$and`, and the two have to end up in the same one.
+  const searchClause = search ? searchFilter(search, ["title", "description"]) : null;
 
   // Determine current user permissions & role
   let permissions = actor?.permissions;
@@ -149,23 +154,42 @@ exports.getCompanies = async (query = {}, userId, actor = null) => {
     conditions.push({ _id: { $in: requestedIds } });
   }
 
+  if (searchClause) {
+    conditions.push(...searchClause.$and);
+  }
+
   if (conditions.length > 0) {
     filter.$and = conditions;
   }
 
   const skip = page * limit;
-  const companies = await Company.find(filter)
-    .skip(skip)
-    .limit(parseInt(limit, 10))
-    .sort({ index: 1, createdAt: -1 });
-
+  const size = parseInt(limit, 10);
   const total = await Company.countDocuments(filter);
 
+  let rows;
+  if (searchClause && total > 0 && total <= RANK_LIMIT) {
+    // A search, and few enough matches to order properly.
+    //
+    // The database can say which rows contain the words; only this can say
+    // that a company actually called "Acme" beats one whose description
+    // mentions it. Ranking a page would put the best match on whichever page
+    // the database happened to file it under, which for a caller that reads
+    // the first result — the assistant does — is the same as getting it
+    // wrong.
+    const matched = await Company.find(filter).sort({ index: 1, createdAt: -1 });
+    rows = rankByRelevance(matched, search, "title").slice(skip, skip + size);
+  } else {
+    rows = await Company.find(filter)
+      .skip(skip)
+      .limit(size)
+      .sort({ index: 1, createdAt: -1 });
+  }
+
   return {
-    companies: companies.map((c) => buildCompanyResponse(c)),
+    companies: rows.map((c) => buildCompanyResponse(c)),
     pagination: {
       page: parseInt(page, 10),
-      limit: parseInt(limit, 10),
+      limit: size,
       total,
       pages: Math.ceil(total / limit),
     },
@@ -265,6 +289,16 @@ exports.deleteCompany = async (id, userId, actor = null) => {
 
 /** How many companies one retire-many request may name. */
 const MAX_BULK_IDS = 200;
+
+/**
+ * How many matches a search will order properly before it gives up and takes
+ * the database's order.
+ *
+ * A search that matches more rows than this is not a search anybody is
+ * reading the top of; it is a listing, and a listing is already ordered the
+ * way the screens expect.
+ */
+const RANK_LIMIT = 300;
 exports.MAX_BULK_IDS = MAX_BULK_IDS;
 
 /**

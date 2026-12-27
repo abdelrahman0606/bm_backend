@@ -5,6 +5,15 @@ const { buildToolRegistry } = require("./tools");
 const { Actor } = require("../../core/access/permissionEngine");
 const { ToolCall, confirmationTextOf } = require("../../core/ai_agent/agentTool");
 const { RISK, riskOf } = require("../../core/ai_agent/agentPolicy");
+const { deviceSlots } = require("../../core/ai_agent/agentDeviceStep");
+
+/**
+ * The gates that are *not* staged behind `ACCESS_ENFORCE`.
+ *
+ * See the test at the bottom of this file for why there is an exception at
+ * all, and why it is a list rather than a rule.
+ */
+const AUTHORITY_GATES = new Set(["generate_attendance_qr", "list_face_registrations", "decide_face_registration"]);
 
 /**
  * The catalogue, and who may reach what in it.
@@ -87,13 +96,30 @@ test("exactly the operations that change data are marked as writes", () => {
   // contract, ending one, hiring somebody — needs dates, a reason and a wage
   // laid out where a person can read them, so those stay on their screens.
   assert.deepEqual(writes, [
+    "cancel_scheduled_tasks",
     "change_user_role",
+    "check_in_offline",
+    "check_in_with_device",
     "create_company",
+    "create_invitation",
+    "decide_face_registration",
     "delete_companies",
     "delete_company",
     "delete_user",
+    "forget_memory",
+    "generate_attendance_qr",
     "move_application",
+    "register_my_face",
+    "remember_this",
+    "remind_me",
+    "renew_invitation",
+    "reschedule_task",
+    "revoke_invitation",
+    "schedule_task",
+    "send_whatsapp_message",
     "set_user_status",
+    "submit_attendance_face",
+    "submit_attendance_location",
     "update_company",
     "update_user",
   ]);
@@ -111,6 +137,12 @@ test("every write's risk is a deliberate answer, not a default", () => {
   );
 
   assert.deepEqual(risks, {
+    // Sends a request; the decision is somebody else's, and that one is high.
+    register_my_face: RISK.LOW,
+    decide_face_registration: RISK.HIGH,
+    // The assistant's own notes about this person. All of them at once is high.
+    remember_this: RISK.LOW,
+    forget_memory: RISK.LOW,
     // Adds something, visible at once, undone by deleting it.
     create_company: RISK.LOW,
     // Edits fields the user can edit back.
@@ -120,6 +152,20 @@ test("every write's risk is a deliberate answer, not a default", () => {
     delete_companies: RISK.HIGH,
     // Moves an application somebody else is waiting on.
     move_application: RISK.HIGH,
+    // Hands out a role by a link anybody can use; taking one back cuts off
+    // whoever was holding it. Moving its date does neither.
+    create_invitation: RISK.HIGH,
+    revoke_invitation: RISK.HIGH,
+    renew_invitation: RISK.LOW,
+    // Read by somebody else, under the user's name, and not undoable.
+    send_whatsapp_message: RISK.HIGH,
+    // As risky as what it is going to do, and this call names nothing yet.
+    schedule_task: RISK.HIGH,
+    // One task, the person's own, and it can be scheduled again.
+    cancel_scheduled_tasks: RISK.LOW,
+    reschedule_task: RISK.LOW,
+    // Reaches nobody but the person asking.
+    remind_me: RISK.LOW,
     // Edits a profile; nothing here changes what the person may reach.
     update_user: RISK.LOW,
     // Each of these decides what somebody may reach, or whether they may work
@@ -127,12 +173,29 @@ test("every write's risk is a deliberate answer, not a default", () => {
     change_user_role: RISK.HIGH,
     set_user_status: RISK.HIGH,
     delete_user: RISK.HIGH,
+    // The caller's own attendance for today, written once — the service
+    // refuses a second record — and only ever after the person has scanned,
+    // looked into a camera or confirmed their machine. The deliberate act is
+    // already in the step; low is what is left to say about the write.
+    check_in_offline: RISK.LOW,
+    check_in_with_device: RISK.LOW,
+    submit_attendance_face: RISK.LOW,
+    submit_attendance_location: RISK.LOW,
+    // A token that lasts a minute and is used once. What keeps it from being
+    // a way to forge attendance is its gate, not a question afterwards.
+    generate_attendance_qr: RISK.LOW,
   });
 });
 
 test("every write asks the person a sentence, not a tool name and some JSON", () => {
   registryFor(master())
     .tools.filter((tool) => tool.writes)
+    // A write that stops for the device is excluded, and the exclusion is the
+    // point rather than a gap: see the test below, which is what holds these
+    // to account instead. Scanning the office code *is* the deliberate act,
+    // and a sentence asked afterwards would be a second answer to one of
+    // them. The card the client shows carries the step's own prompt.
+    .filter((tool) => deviceSlots(tool).length === 0)
     .forEach((tool) => {
       const text = confirmationTextOf(
         tool,
@@ -140,6 +203,24 @@ test("every write asks the person a sentence, not a tool name and some JSON", ()
       );
       assert.doesNotMatch(text, /^\w+ — \{/, `${tool.name} has no confirmation sentence`);
       assert.match(text, /\?$|\? /, `${tool.name} should ask a question`);
+    });
+});
+
+test("a write either asks a sentence or stops for the device, never neither", () => {
+  // The invariant that replaced "every write has a confirmation sentence",
+  // once some writes started stopping for a scan instead of a question. Both
+  // are a deliberate act by the person before anything is written; what must
+  // not exist is a write with neither, because that is a write that happens
+  // on the model's say-so alone.
+  registryFor(master())
+    .tools.filter((tool) => tool.writes)
+    .forEach((tool) => {
+      const asks = typeof tool.confirmation === "function";
+      const stops = deviceSlots(tool).length > 0;
+      assert.ok(
+        asks || stops,
+        `${tool.name} writes with neither a question nor a device step`,
+      );
     });
 });
 
@@ -194,6 +275,11 @@ test("a master is refused nothing", async (t) => {
 
   for (const tool of registry.tools) {
     if (typeof tool.gate !== "function") continue;
+    // An authority gate asks about a relationship, not a grant, and this
+    // fixture master is linked to no company at all — so there is nothing for
+    // it to run attendance for. Covered instead in attendanceTools.test.js,
+    // against a master who does have one.
+    if (AUTHORITY_GATES.has(tool.name)) continue;
     assert.equal(await tool.gate(new ToolCall(tool.name, {})), true, `${tool.name} refused a master`);
   }
 });
@@ -207,8 +293,31 @@ test("with enforcement staged off, the gates match the routes and let everything
 
   for (const tool of registry.tools) {
     if (typeof tool.gate !== "function") continue;
-    assert.equal(await tool.gate(new ToolCall(tool.name, {})), true);
+    if (AUTHORITY_GATES.has(tool.name)) continue;
+    assert.equal(await tool.gate(new ToolCall(tool.name, {})), true, tool.name);
   }
+});
+
+test("the gates that are not staged off are exactly the ones named", () => {
+  // `ACCESS_ENFORCE` stages *scope* — which company's rows you may touch —
+  // and the assistant stages it with the routes, because being stricter than
+  // the route would be a second set of rules.
+  //
+  // An authority check is a different thing, and the two tests above exempt
+  // it. `generate_attendance_qr` mints the token that certifies somebody was
+  // at the office, and `POST /attendance/qr` has no check at all — not a
+  // staged-off one, a missing one, marked `TODO` in the route. Staging this
+  // with scope would mean the assistant mints office codes for anybody with
+  // an account. So it asks the question Attendance already asks about who
+  // decides its matters: `canApproveForCompany`.
+  //
+  // Spelled out as a list so adding a second one is a deliberate act.
+  assert.deepEqual([...AUTHORITY_GATES], [
+    "generate_attendance_qr",
+    // The question the face registration routes ask themselves.
+    "list_face_registrations",
+    "decide_face_registration",
+  ]);
 });
 
 test("the assistant can read and edit users, but never their grants", () => {

@@ -28,9 +28,26 @@ const {
  * established.
  */
 
-/** A host that no resolver can answer for, so every attempt fails on DNS. */
+/** A host that no resolver can answer for, so every attempt fails. */
 const UNRESOLVABLE_URI =
   "mongodb://nonexistent-host-xyz123.invalid:27017/bm?serverSelectionTimeoutMS=500";
+
+/**
+ * How an unreachable host fails, which is not one fixed thing.
+ *
+ * Normally the resolver says `ENOTFOUND` and that is the error. But when
+ * `MONGODB_DNS_SERVERS` is set, the query goes to a resolver across the
+ * network, and on a slow link the answer can arrive after the 500ms server
+ * selection window has already closed — so what surfaces is a selection
+ * timeout instead. Both mean the same thing: it did not connect, and the
+ * failure is one worth retrying.
+ *
+ * Pinning this to `ENOTFOUND` made the test pass or fail with the speed of
+ * the link rather than with the behaviour under test, which is how many times
+ * the loop tries and what it logs between tries. Those are still asserted
+ * exactly, below.
+ */
+const DID_NOT_CONNECT = /ENOTFOUND|Server selection timed out|ETIMEDOUT|EAI_AGAIN/;
 
 const named = (name, message) => Object.assign(new Error(message), { name });
 
@@ -130,7 +147,7 @@ describe("Atlas startup retry", () => {
         console.log = (line) => seen.push(String(line));
 
         try {
-          await assert.rejects(() => connectAtlasWithRetry(), /ENOTFOUND/);
+          await assert.rejects(() => connectAtlasWithRetry(), DID_NOT_CONNECT);
         } finally {
           console.error = realError;
           console.log = realLog;
@@ -175,7 +192,7 @@ describe("Atlas startup retry", () => {
         console.log = (line) => seen.push(String(line));
 
         try {
-          await assert.rejects(() => connectAtlasWithRetry(), /ENOTFOUND/);
+          await assert.rejects(() => connectAtlasWithRetry(), DID_NOT_CONNECT);
         } finally {
           console.error = realError;
           console.log = realLog;

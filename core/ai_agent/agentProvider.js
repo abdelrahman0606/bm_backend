@@ -24,12 +24,28 @@
 
 /** The model could not be reached, or answered with nothing. */
 class AgentProviderError extends Error {
-  constructor(message, { statusCode = null, provider = null, cause = null } = {}) {
+  /**
+   * @param {string} message
+   * @param {object} [options]
+   * @param {boolean} [options.remote]
+   *   Whether `message` was copied out of the service's own answer rather
+   *   than written here.
+   *
+   *   It matters because the two end up in the same place — the reply the
+   *   person reads — and only one of them was written for a person. A
+   *   service whose own code throws can put anything in there: a stack
+   *   frame, a column number, or `_0x5696a4 is not defined` from a minified
+   *   build. Shown as it stands, that reads as the assistant's answer to the
+   *   question, and tells the person nothing they can act on. Marked as
+   *   relayed, the caller can frame it as what it is.
+   */
+  constructor(message, { statusCode = null, provider = null, cause = null, remote = false } = {}) {
     super(message || "The assistant service failed.");
     this.name = "AgentProviderError";
     this.statusCode = statusCode;
     this.provider = provider;
     this.cause = cause;
+    this.remote = Boolean(remote);
   }
 }
 

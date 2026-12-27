@@ -1,8 +1,12 @@
 const invitationService = require("./invitationService");
+const { actorOf } = require("../../core/access/accessMiddleware");
 
 exports.createInvitation = async (req, res, next) => {
   try {
-    const invitation = await invitationService.createInvitation(req.body);
+    const invitation = await invitationService.createInvitation(
+      req.body,
+      actorOf(req)
+    );
     res.status(201).json({
       success: true,
       data: invitation,
@@ -44,7 +48,8 @@ exports.updateInvitation = async (req, res, next) => {
   try {
     const invitation = await invitationService.updateInvitation(
       req.params.id,
-      req.body
+      req.body,
+      actorOf(req)
     );
     res.status(200).json({
       success: true,
@@ -58,7 +63,10 @@ exports.updateInvitation = async (req, res, next) => {
 
 exports.deleteInvitation = async (req, res, next) => {
   try {
-    await invitationService.deleteInvitation(req.params.id);
+    await invitationService.deleteInvitation(
+      req.params.id,
+      actorOf(req)
+    );
     res.status(200).json({
       success: true,
       message: "Invitation deleted successfully",

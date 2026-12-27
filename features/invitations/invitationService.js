@@ -1,5 +1,12 @@
 const crypto = require("crypto");
 const invitationRepository = require("./invitationRepository");
+const {
+  sanitizeInvitationWrite,
+  assertMayInviteInto,
+  assertMayTouchInvitation,
+} = require("../../core/access/invitationGuard");
+const { invitationLinkFor } = require("../../core/invitations/invitationLink");
+const { searchFilter } = require("../../core/search/textSearch");
 const ApiError = require("../../utils/apiError");
 
 const generateRegiCode = async () => {
@@ -37,22 +44,46 @@ const _isRenewal = (data) => {
   return renewedUntil > new Date();
 };
 
-exports.createInvitation = async (data) => {
+/**
+ * The invitation, plus the link the code goes out as.
+ *
+ * Attached rather than stored: the link is the base URL and the code, and a
+ * stored copy would go stale the day the app moves host while the code it
+ * carries stays perfectly good.
+ */
+const _withLink = (invitation) => {
+  if (!invitation) return invitation;
+  const plain =
+    typeof invitation.toJSON === "function" ? invitation.toJSON() : { ...invitation };
+  return { ...plain, registrationLink: invitationLinkFor(plain.regiCode) };
+};
+
+exports.createInvitation = async (data, actor = null) => {
+  // An invitation is a user write with a delay on it: registration copies its
+  // role and permissions onto the account it creates. The ceiling that
+  // governs changing somebody's role has to govern handing one out, or it is
+  // no ceiling at all. See core/access/invitationGuard.js.
+  const checked = actor ? sanitizeInvitationWrite(actor, data) : data;
+  if (actor) assertMayInviteInto(actor, checked.companyId);
+
   const regiCode = await generateRegiCode();
-  const invitation = await invitationRepository.create({ ...data, regiCode });
-  return invitation;
+  const invitation = await invitationRepository.create({ ...checked, regiCode });
+  return _withLink(invitation);
 };
 
 exports.getInvitations = async (query = {}) => {
   const { page = 0, limit = 10, search, type, status, role, companyId } = query;
   const filter = {};
 
-  if (search) {
-    filter.$or = [
-      { regiCode: { $regex: search, $options: "i" } },
-      { role: { $regex: search, $options: "i" } },
-    ];
-  }
+  // Every word somewhere in the code, the role or the jobs, in any order,
+  // with what was typed escaped first. A code is hex and a role is one word,
+  // so the Arabic folding does nothing here — it is the escaping that
+  // matters: "a+" in a search box used to be a pattern.
+  // See core/search/textSearch.js.
+  const searchClause = search
+    ? searchFilter(search, ["regiCode", "role", "jobs"])
+    : null;
+  if (searchClause) Object.assign(filter, searchClause);
   if (companyId) filter.companyId = companyId;
   if (type) filter.type = type;
   if (status) {
@@ -76,7 +107,7 @@ exports.getInvitations = async (query = {}) => {
   const total = await invitationRepository.count(filter);
 
   return {
-    invitations,
+    invitations: invitations.map(_withLink),
     pagination: {
       page: parseInt(page, 10),
       limit: parseInt(limit, 10),
@@ -92,10 +123,10 @@ exports.getInvitationById = async (id) => {
     throw new ApiError("Invitation not found", 404);
   }
   await checkExpirationAndCleanup(invitation);
-  return invitation;
+  return _withLink(invitation);
 };
 
-exports.updateInvitation = async (id, data) => {
+exports.updateInvitation = async (id, data, actor = null) => {
   let invitation = await invitationRepository.findById(id);
   if (!invitation) {
     throw new ApiError("Invitation not found", 404);
@@ -109,11 +140,36 @@ exports.updateInvitation = async (id, data) => {
     await checkExpirationAndCleanup(invitation);
   }
 
-  invitation = await invitationRepository.updateById(id, data);
-  return invitation;
+  // The invitation as it stands. Renewing one sends only a new expiry, so
+  // without this a junior could keep a master invitation alive indefinitely
+  // while granting nothing.
+  if (actor) assertMayTouchInvitation(actor, invitation, "change");
+
+  // Against the stored invitation, so re-sending the role it already has is
+  // not treated as granting it — otherwise nobody could renew an invitation
+  // they were not senior enough to have written in the first place.
+  const checked = actor
+    ? sanitizeInvitationWrite(actor, data, { current: invitation })
+    : data;
+  if (actor && checked.companyId !== undefined) {
+    assertMayInviteInto(actor, checked.companyId);
+  }
+
+  invitation = await invitationRepository.updateById(id, checked);
+  return _withLink(invitation);
 };
 
-exports.deleteInvitation = async (id) => {
+exports.deleteInvitation = async (id, actor = null) => {
+  // Read before removing, so the ceiling is checked against what is actually
+  // there rather than against what the caller said is there.
+  if (actor) {
+    const existing = await invitationRepository.findById(id);
+    if (!existing) {
+      throw new ApiError("Invitation not found", 404);
+    }
+    assertMayTouchInvitation(actor, existing, "revoke");
+  }
+
   const invitation = await invitationRepository.deleteById(id);
   if (!invitation) {
     throw new ApiError("Invitation not found", 404);

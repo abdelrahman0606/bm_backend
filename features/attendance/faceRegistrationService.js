@@ -285,8 +285,16 @@ exports.decide = async (approverId, registrationId, data = {}) => {
     );
   }
 
-  if (String(existing.userId) === String(approverId)) {
-    throw new ApiError("You cannot approve your own face registration", 403);
+  // A master may decide their own: nobody outranks them, and in a company with
+  // one master there is nobody else to ask. The role is read from the database.
+  // For everybody else, an attendance grant and owning the company included,
+  // it takes a second person.
+  const isOwn = String(existing.userId) === String(approverId);
+  if (isOwn && !(await _loadActor(approverId)).isMaster) {
+    throw new ApiError(
+      "You cannot approve your own face registration. Ask a master, or somebody else with attendance permission",
+      403
+    );
   }
 
   if (existing.status !== "pending") {
@@ -339,7 +347,8 @@ exports.decide = async (approverId, registrationId, data = {}) => {
   }
 
   let notified = null;
-  if (withNotify) {
+  // Nobody needs telling what they have just done themselves.
+  if (withNotify && !isOwn) {
     notified = await notifier.notifyUser({
       companyId: doc.companyId,
       userId: doc.userId,
@@ -392,7 +401,7 @@ exports.getStatusForUser = async (
     throw new ApiError("User not found", 404);
   }
 
-  const companyId = await _resolveApproverCompany(approverId, claimedCompanyId);
+  const companyId = await _companyForDecidingOn(targetUserId, approverId, claimedCompanyId);
 
   const doc = await FaceRegistration.findOne({
     userId: targetUserId,
@@ -413,6 +422,119 @@ exports.getStatusForUser = async (
     hasFaceProfile: Boolean(profile),
     faceProfileUpdatedAt: profile ? profile.updatedAt : null,
   };
+};
+
+/**
+ * Puts a decided request back in the queue, so it can be decided again.
+ *
+ * The one way an approver can change their mind. [exports.decide] deliberately
+ * refuses anything that is not `pending` — that guard is what stops two
+ * approvers racing, and weakening it to allow a correction would lose it — so
+ * a correction goes through here instead: the decision comes off, the record
+ * returns to `pending`, and the ordinary decision path runs again with its
+ * guard intact.
+ *
+ * The embedding is not touched. It is written when the employee enrols, not
+ * when a request is approved, so reopening a decision leaves whatever is
+ * stored exactly where it was; `hasFaceProfile` keeps saying whether there is
+ * anything there. Deleting a face is [exports.revokeForUser], which is a
+ * different act with a different consequence for the person.
+ *
+ * Reopening one's own record is allowed, like revoking one's own face: it only
+ * takes a privilege away, and deciding it afterwards is still refused.
+ */
+exports.reopen = async (approverId, registrationId, data = {}) => {
+  const { reason = null, withNotify = true } = data;
+
+  if (!_isId(registrationId)) {
+    throw new ApiError("Face registration request not found", 404);
+  }
+
+  const existing = await FaceRegistration.findById(registrationId);
+  if (!existing) {
+    throw new ApiError("Face registration request not found", 404);
+  }
+
+  // Authority from the record's own company, as everywhere else here, so a
+  // caller cannot widen its reach by naming a company it does have access to.
+  const allowed = await canApproveForCompany(approverId, existing.companyId);
+  if (!allowed) {
+    throw new ApiError(
+      "You do not have permission to decide face registrations for this company",
+      403
+    );
+  }
+
+  if (existing.status === "pending") {
+    throw new ApiError("This request is already waiting for a decision", 409);
+  }
+
+  if (existing.status === "notRegistered") {
+    throw new ApiError("There is no decision to reopen", 409);
+  }
+
+  const trimmedReason =
+    typeof reason === "string" && reason.trim() ? reason.trim() : null;
+  const reopenedAt = new Date();
+
+  // Guarded on the status it was read at: two approvers reopening and
+  // deciding at once resolve to whichever write lands first, and the loser is
+  // told what the record actually says now.
+  const doc = await FaceRegistration.findOneAndUpdate(
+    { _id: existing._id, status: existing.status },
+    {
+      $set: {
+        status: "pending",
+        decidedBy: null,
+        decidedAt: null,
+        rejectionReason: null,
+      },
+      $push: {
+        history: {
+          status: "pending",
+          decidedBy: approverId,
+          decidedAt: reopenedAt,
+          reason: trimmedReason || "Reopened for another decision",
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!doc) {
+    const current = await FaceRegistration.findById(existing._id);
+    throw new ApiError(
+      `This request has already been ${current ? current.status : "decided"}`,
+      409
+    );
+  }
+
+  let notified = null;
+  if (withNotify) {
+    notified = await notifier.notifyUser({
+      companyId: String(doc.companyId),
+      userId: String(doc.userId),
+      type: NotificationType.FACE_REGISTRATION_REQUESTED,
+      title: "Face registration under review again",
+      body: trimmedReason
+        ? `Your face registration is being reviewed again: ${trimmedReason}`
+        : "Your face registration is being reviewed again.",
+      priority: "high",
+      createdBy: String(approverId),
+      notificationAction: {
+        type: "face_registration",
+        entityId: String(doc._id),
+        route: "/attendance",
+      },
+      metadata: {
+        registrationId: String(doc._id),
+        status: doc.status,
+        companyId: String(doc.companyId),
+      },
+    });
+  }
+
+  return { registration: buildRegistrationResponse(doc), notified };
 };
 
 /**
@@ -439,7 +561,7 @@ exports.revokeForUser = async (approverId, targetUserId, data = {}) => {
     throw new ApiError("User not found", 404);
   }
 
-  const companyId = await _resolveApproverCompany(approverId, claimedCompanyId);
+  const companyId = await _companyForDecidingOn(targetUserId, approverId, claimedCompanyId);
 
   const trimmedReason =
     typeof reason === "string" && reason.trim()
@@ -528,7 +650,7 @@ exports.listForApprover = async (approverId, query = {}) => {
 
   const companyId = await _resolveApproverCompany(approverId, claimedCompanyId);
 
-  const filter = { companyId };
+  const filter = companyId ? { companyId } : {};
   if (status && status !== "all") {
     filter.status = status;
   }
@@ -542,11 +664,36 @@ exports.listForApprover = async (approverId, query = {}) => {
 
   const total = await FaceRegistration.countDocuments(filter);
 
+  // Whether an embedding is actually stored, per row.
+  //
+  // A different question from the decision, and the reviewer needs both: a
+  // revoked face leaves the decision in the record and takes the biometric
+  // away, so a row can read "approved" with nothing stored. One query for the
+  // whole page rather than one per row — a queue of twenty should cost two
+  // reads, not twenty-one.
+  const userIds = docs
+    .map((doc) => (doc.userId && doc.userId._id ? doc.userId._id : doc.userId))
+    .filter(Boolean);
+  const profiles = userIds.length
+    ? await EmployeeFaceProfile.find({ userId: { $in: userIds } }).select(
+        "userId updatedAt"
+      )
+    : [];
+  const profileByUser = new Map(
+    (profiles || []).map((profile) => [String(profile.userId), profile])
+  );
+
   return {
-    registrations: docs.map((doc) =>
-      buildRegistrationResponse(doc, { includeUser: true })
-    ),
-    companyId: String(companyId),
+    registrations: docs.map((doc) => {
+      const response = buildRegistrationResponse(doc, { includeUser: true });
+      const profile = profileByUser.get(String(response.userId));
+      return {
+        ...response,
+        hasFaceProfile: Boolean(profile),
+        faceProfileUpdatedAt: profile ? profile.updatedAt : null,
+      };
+    }),
+    companyId: companyId ? String(companyId) : null,
     pagination: {
       page: parseInt(page, 10),
       limit: parseInt(limit, 10),
@@ -578,17 +725,26 @@ exports.pendingCountForApprover = async (approverId, claimedCompanyId = null) =>
   }
 
   const pending = await FaceRegistration.countDocuments({
-    companyId,
+    ...(companyId ? { companyId } : {}),
     status: "pending",
   });
 
-  return { pending, companyId: String(companyId) };
+  // The app takes a company here to mean "is an approver", so a master is given
+  // their own rather than none.
+  const own = companyId || (await resolveCompanyForUser(approverId).catch(() => null));
+  return { pending, companyId: own ? String(own) : null };
 };
 
 /**
  * The company an approver is acting for, checked both ways.
  *
  * They must belong to it *and* be entitled to decide for it.
+ *
+ * Null for a master who named none: every company. They decide for all of
+ * them already, and are notified of each request. Narrowed to the first
+ * company they happen to be linked to, their queue was empty while the person
+ * who had asked them was waiting. Null is for the queue and its count only;
+ * see [_companyForDecidingOn] for one person's record.
  */
 const _resolveApproverCompany = async (approverId, claimedCompanyId) => {
   const actor = await _loadActor(approverId);
@@ -598,6 +754,8 @@ const _resolveApproverCompany = async (approverId, claimedCompanyId) => {
   if (actor.isMaster && _isId(claimedCompanyId)) {
     return String(claimedCompanyId);
   }
+
+  if (actor.isMaster && !claimedCompanyId) return null;
 
   if (_isId(claimedCompanyId)) {
     const belongs = await userBelongsToCompany(approverId, claimedCompanyId);
@@ -618,6 +776,14 @@ const _resolveApproverCompany = async (approverId, claimedCompanyId) => {
 
   return companyId;
 };
+
+/**
+ * The company to look in for one employee's record: the approver's, or the
+ * employee's own when a master named none.
+ */
+const _companyForDecidingOn = async (targetUserId, approverId, claimedCompanyId) =>
+  (await _resolveApproverCompany(approverId, claimedCompanyId)) ||
+  (await resolveCompanyForUser(targetUserId));
 
 /**
  * Whether this user may record attendance by face right now.

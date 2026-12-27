@@ -11,6 +11,19 @@ const engine = require("./permissionEngine");
  * client that edits its own stored copy gains nothing.
  */
 
+/** The permission engine's actor for a user row with `role` and `permissions`. */
+const actorFromUser = (user) =>
+  new engine.Actor({
+    id: String(user._id),
+    role: user.role,
+    permissions: (user.permissions || []).map((permission) => ({
+      resourceType: permission.resourceType,
+      resourceId: permission.resourceId,
+      resourceName: permission.resourceName,
+      actions: [...(permission.actions || [])],
+    })),
+  });
+
 /**
  * Loads the authenticated user's role and grants onto `req.actor`.
  *
@@ -29,18 +42,7 @@ const attachActor = async (req, res, next) => {
 
     const user = await User.findById(req.userId).select("role permissions");
 
-    req.actor = user
-      ? new engine.Actor({
-          id: String(user._id),
-          role: user.role,
-          permissions: (user.permissions || []).map((permission) => ({
-            resourceType: permission.resourceType,
-            resourceId: permission.resourceId,
-            resourceName: permission.resourceName,
-            actions: [...(permission.actions || [])],
-          })),
-        })
-      : engine.Actor.anonymous();
+    req.actor = user ? actorFromUser(user) : engine.Actor.anonymous();
 
     return next();
   } catch (error) {
@@ -107,6 +109,7 @@ const objectIdScopeFilter = (actor, resource, action, { field = "_id" } = {}) =>
 };
 
 module.exports = {
+  actorFromUser,
   attachActor,
   actorOf,
   requirePermission,

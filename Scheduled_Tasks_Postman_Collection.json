@@ -1,0 +1,218 @@
+{
+  "info": {
+    "name": "BM — Scheduled Tasks",
+    "description": "Something to be done later, once or repeatedly. Set {{base_url}} and {{token}}; making a task stores its id in {{task_id}}. The WhatsApp request really sends a message when its time comes.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:7070/api/v1"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "task_id",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Make — a reminder in one minute",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json().data;",
+              "if (d && d._id) pm.collectionVariables.set('task_id', d._id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/scheduled-tasks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"delaySeconds\": 60,\n  \"action\": {\n    \"type\": \"agent_tool\",\n    \"tool\": \"remind_me\",\n    \"arguments\": {\n      \"message\": \"Call Ahmed\"\n    }\n  }\n}"
+        },
+        "description": "Harmless: it notifies only you."
+      }
+    },
+    {
+      "name": "Make — a WhatsApp message in five minutes (really sends)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json().data;",
+              "if (d && d._id) pm.collectionVariables.set('task_id', d._id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/scheduled-tasks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"delaySeconds\": 300,\n  \"action\": {\n    \"type\": \"agent_tool\",\n    \"tool\": \"send_whatsapp_message\",\n    \"arguments\": {\n      \"to\": \"+2010XXXXXXXX\",\n      \"message\": \"On my way\"\n    }\n  }\n}"
+        },
+        "description": "The recipient is looked up now; two people with that name is a 400 now, not a surprise later."
+      }
+    },
+    {
+      "name": "Make — call an endpoint every Sunday at nine",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json().data;",
+              "if (d && d._id) pm.collectionVariables.set('task_id', d._id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/scheduled-tasks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Weekly company list\",\n  \"runAt\": \"2027-01-03T09:00\",\n  \"timeZone\": \"Africa/Cairo\",\n  \"repeat\": {\n    \"unit\": \"week\",\n    \"interval\": 1,\n    \"weekdays\": [\n      \"sun\"\n    ]\n  },\n  \"action\": {\n    \"type\": \"api_call\",\n    \"service\": \"bm\",\n    \"method\": \"GET\",\n    \"path\": \"/companies\",\n    \"query\": {\n      \"limit\": 10\n    }\n  }\n}"
+        },
+        "description": "Any endpoint of ours, by method and path."
+      }
+    },
+    {
+      "name": "Make — refused: an address instead of a path",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = pm.response.json().data;",
+              "if (d && d._id) pm.collectionVariables.set('task_id', d._id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/scheduled-tasks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"delaySeconds\": 60,\n  \"action\": {\n    \"type\": \"api_call\",\n    \"method\": \"GET\",\n    \"path\": \"http://example.com\"\n  }\n}"
+        },
+        "description": "400."
+      }
+    },
+    {
+      "name": "List — still to come",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks?status=scheduled,running,paused"
+      }
+    },
+    {
+      "name": "One — with its last runs",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}"
+      }
+    },
+    {
+      "name": "Move it to an hour from now",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"delaySeconds\": 3600\n}"
+        }
+      }
+    },
+    {
+      "name": "Pause",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}/pause"
+      }
+    },
+    {
+      "name": "Resume",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}/resume"
+      }
+    },
+    {
+      "name": "Run it now",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}/run"
+      }
+    },
+    {
+      "name": "Cancel",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{base_url}}/scheduled-tasks/{{task_id}}"
+      }
+    }
+  ]
+}

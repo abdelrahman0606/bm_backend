@@ -65,7 +65,12 @@ const attendanceSchema = new mongoose.Schema(
     },
     verificationMethod: {
       type: String,
-      enum: ["qr", "face", "location"],
+      // `device` is an offline check-in proved by the enrolled machine the
+      // person is sitting at, for a desktop that has no camera to scan a QR
+      // code with. Its own value rather than `qr`'s: the two prove different
+      // things, and a list that called them both "qr" would hide which.
+      // See features/attendance/deviceCheckInGuard.js.
+      enum: ["qr", "face", "location", "device"],
       required: true,
     },
     similarityPercentage: {

@@ -22,6 +22,8 @@ const pendingActionSchema = new mongoose.Schema(
     confirmationId: { type: String, required: true },
     tool: { type: String, required: true },
     arguments: { type: mongoose.Schema.Types.Mixed, default: {} },
+    /** What "always" would stop asking about. The tool, for almost every tool. */
+    allowance: { type: String, default: null },
 
     /**
      * Which of those arguments name a file the client still has to upload,
@@ -38,6 +40,30 @@ const pendingActionSchema = new mongoose.Schema(
           {
             parameter: { type: String, required: true },
             key: { type: String, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+
+    /**
+     * The device steps this call is waiting on, as
+     * `{parameter, kind, prompt}`.
+     *
+     * Stored for the same reason `attachments` is, and it does the same job
+     * at answering time: it is the whitelist. A value arriving for a
+     * parameter that is not in this list is not accepted, so an answer to
+     * "scan the office code" cannot carry a similarity score, a company id
+     * or anything else the question never mentioned.
+     */
+    collect: {
+      type: [
+        new mongoose.Schema(
+          {
+            parameter: { type: String, required: true },
+            kind: { type: String, required: true },
+            prompt: { type: String, default: null },
           },
           { _id: false },
         ),
@@ -142,6 +168,28 @@ const aiChatSchema = new mongoose.Schema(
             mime: { type: String, default: null },
             sizeBytes: { type: Number, default: null },
             at: { type: Date, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+
+    /**
+     * Rows this conversation has already identified, newest first.
+     *
+     * Names and ids, nothing else. Put back into the next turn's context so
+     * that "and change its description" does not cost another lookup — the
+     * expensive part of a turn being the round trip to the model, not the
+     * database query. See core/ai_agent/agentRecall.js for what this is not.
+     */
+    knownEntities: {
+      type: [
+        new mongoose.Schema(
+          {
+            type: { type: String, required: true },
+            id: { type: String, required: true },
+            label: { type: String, default: "" },
           },
           { _id: false },
         ),

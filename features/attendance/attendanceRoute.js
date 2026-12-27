@@ -241,6 +241,28 @@ router.patch(
   }
 );
 
+// Put a decided one back in the queue, so it can be decided again. Its own
+// route rather than a flag on the decision, because the decision's guard on
+// "pending" is what keeps two approvers from racing and is not worth
+// loosening for a correction.
+router.patch("/face-registrations/:id/reopen", async (req, res, next) => {
+  try {
+    const result = await faceRegistrationService.reopen(
+      req.userId,
+      req.params.id,
+      req.body
+    );
+    res.status(200).json({
+      success: true,
+      data: result.registration,
+      notified: result.notified,
+      message: "Face registration reopened for another decision",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // --------------------------------------------------------------------------
 // One employee's face registration, read and revoked by an approver.
 //

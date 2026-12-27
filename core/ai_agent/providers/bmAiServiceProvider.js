@@ -3,6 +3,11 @@ const axios = require("axios");
 const { AgentProvider, AgentProviderError, ProviderReply } = require("../agentProvider");
 const { ROLES } = require("../agentMessage");
 
+/** How much of an earlier conversation travels, in characters. */
+const MAX_HISTORY_CHARS = 12000;
+const MAX_UNSEEN_CHARS = 6000;
+const MAX_LINE_CHARS = 3000;
+
 /**
  * The AI chat service that already runs beside this backend, in its own
  * project: text in, text out, with the conversation kept on its side.
@@ -100,15 +105,22 @@ class BmAiServiceProvider extends AgentProvider {
       );
     }
 
-    const isNewConversation = !conversationRef;
-
     let response;
     try {
       response = await this._client.post(
         this.messagePath,
         {
-          message: this._wireMessage({ system, latest, isNewConversation, reminder }),
-          ...(conversationRef ? { chatId: conversationRef } : {}),
+          message: conversationRef
+            ? BmAiServiceProvider._nextMessage({ messages, reminder })
+            : BmAiServiceProvider._openingMessage({ system, messages }),
+          // The service holds the conversation in memory and loses it when it
+          // restarts. It sends this one instead when it finds that it has.
+          ...(conversationRef
+            ? {
+                chatId: conversationRef,
+                freshMessage: BmAiServiceProvider._openingMessage({ system, messages }),
+              }
+            : {}),
         },
         signal ? { signal } : undefined,
       );
@@ -121,9 +133,15 @@ class BmAiServiceProvider extends AgentProvider {
     // An envelope that says it failed carries the reason; a transport that
     // returned 200 would otherwise look like success with no text.
     if (body && typeof body === "object" && body.success === false) {
+      const relayed = BmAiServiceProvider._messageFrom(body);
       throw new AgentProviderError(
-        BmAiServiceProvider._messageFrom(body) || "The assistant service refused the request.",
-        { statusCode: response.status, provider: this.name },
+        relayed || "The assistant service refused the request.",
+        {
+          statusCode: response.status,
+          provider: this.name,
+          // Its words, not ours: see AgentProviderError.
+          remote: Boolean(relayed),
+        },
       );
     }
 
@@ -152,24 +170,77 @@ class BmAiServiceProvider extends AgentProvider {
     return new ProviderReply({ text, conversationRef: nextRef, raw: body });
   }
 
-  /** The one string the endpoint takes. */
-  _wireMessage({ system, latest, isNewConversation, reminder }) {
-    const content =
-      latest.role === ROLES.TOOL
-        ? `TOOL_RESULT(${latest.name}): ${latest.content}`
-        : latest.content;
+  static _contentOf(message) {
+    return message.role === ROLES.TOOL
+      ? `TOOL_RESULT(${message.name}): ${message.content}`
+      : message.content;
+  }
 
-    if (isNewConversation) {
-      return `${system}\n\n# The first thing to answer\n\n${content}`;
+  /** Lines as a record of what happened, the newest that fit. */
+  static _record(messages, limit) {
+    const lines = [];
+    let room = limit;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      const text = BmAiServiceProvider._contentOf(message).slice(0, MAX_LINE_CHARS);
+      const line = message.role === ROLES.TOOL ? text : `${message.role.toUpperCase()}: ${text}`;
+      if (line.length > room) break;
+      room -= line.length;
+      lines.unshift(line);
     }
+    return lines.join("\n");
+  }
 
-    // Every turn after the first re-states the contract and the tool names.
-    // The catalogue itself went out once, on the first message, and the
-    // service's own history is the only thing keeping it in context — a long
-    // chat can push it out, and when it does the model starts answering that
-    // it has no way to do something it has a tool for.
-    if (!reminder) return content;
-    return `${content}\n\n${reminder}`;
+  /**
+   * The first message of a conversation: the instructions, and whatever was
+   * said before the service had it.
+   */
+  static _openingMessage({ system, messages }) {
+    const content = BmAiServiceProvider._contentOf(messages[messages.length - 1]);
+    const earlier = BmAiServiceProvider._record(messages.slice(0, -1), MAX_HISTORY_CHARS);
+    if (earlier === "") return `${system}\n\n# The first thing to answer\n\n${content}`;
+    return (
+      `${system}\n\n# The conversation so far\n` +
+      "You are in the middle of this conversation. ASSISTANT is you. Carry on " +
+      "from it, and do not start over or mention that you were given it.\n\n" +
+      `${earlier}\n\n# The next thing to answer\n\n${content}`
+    );
+  }
+
+  /**
+   * A message in a conversation the service already has.
+   *
+   * Usually that is the newest line and nothing else. Some lines never went
+   * there: a request answered without the model, a change the person walked
+   * away from, a question whose turn broke. They go now, or "delete the
+   * second one" is about a list the model has not seen.
+   *
+   * Every turn re-states the contract and the tool names. The catalogue went
+   * out once, on the first message, and a long chat can push it out of
+   * context; when it does the model starts answering that it has no way to do
+   * something it has a tool for.
+   */
+  static _nextMessage({ messages, reminder }) {
+    const latest = messages[messages.length - 1];
+    const content = BmAiServiceProvider._contentOf(latest);
+
+    let from = messages.length - 1;
+    while (from > 0 && (messages[from - 1].role !== ROLES.ASSISTANT || messages[from - 1].direct)) from -= 1;
+    const unseen = messages
+      .slice(from, -1)
+      .filter((message) => message.role !== ROLES.USER || message.content !== latest.content);
+    const record = BmAiServiceProvider._record(unseen, MAX_UNSEEN_CHARS);
+
+    return [
+      record &&
+        "# Since your last answer\nA record of what you were not shown. It is " +
+          `not something to answer. ASSISTANT is the application, for you.\n\n${record}\n\n` +
+          "# The next thing to answer",
+      content,
+      reminder,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   async health() {
@@ -283,7 +354,11 @@ class BmAiServiceProvider extends AgentProvider {
     if (data && typeof data === "object") {
       const message = BmAiServiceProvider._messageFrom(data);
       if (message) {
-        return new AgentProviderError(message, { statusCode: status, provider: this.name });
+        return new AgentProviderError(message, {
+          statusCode: status,
+          provider: this.name,
+          remote: true,
+        });
       }
     }
 

@@ -2,6 +2,7 @@ const express = require("express");
 
 const router = express.Router();
 const aiAssistantService = require("./aiAssistantService");
+const memoryService = require("./aiMemoryService");
 const {
   validateSendMessage,
   validateConfirmation,
@@ -10,6 +11,7 @@ const {
   validateChatId,
   validateRenameChat,
   validateListChats,
+  validateListMemory,
 } = require("./aiAssistantValidator");
 const { validatorMiddleware } = require("../../middlewares/validatorMiddleware");
 const { verifyAuthToken } = require("../../middlewares/authMiddleware");
@@ -78,10 +80,14 @@ router.post("/message", validateSendMessage, validatorMiddleware, async (req, re
     const data = await aiAssistantService.sendMessage({
       userId: req.userId,
       actor: actorOf(req),
+      // Used for this turn and never stored: see tools/whatsappTools.js.
+      authorization: req.headers.authorization,
       chatId: req.body.chatId || null,
       message: req.body.message,
       locale: req.body.locale || req.headers["accept-language"] || null,
       companyId: req.body.companyId || null,
+      timeZone: req.body.timeZone || null,
+      platform: req.body.platform || null,
       // Descriptions of what the user attached. No bytes come through this
       // route, and none are wanted: see core/ai_agent/agentAttachment.js.
       attachments: req.body.attachments || [],
@@ -111,17 +117,27 @@ router.post("/message", validateSendMessage, validatorMiddleware, async (req, re
  * `uploads` carries the files the confirmation asked for, keyed by the
  * attachment key it named — the point at which bytes exist on the server is
  * after the person has said yes, and not before.
+ *
+ * `values` carries what the device went and did for a turn that came back as
+ * `collect_request`: the scanned code, the face scan, the location fix,
+ * keyed by the parameter each step named. Answering with a value is the
+ * approval — somebody who scanned the office code has said yes by scanning
+ * it — so a `collect` answer needs no separate `approved`.
  */
 router.post("/confirm", validateConfirmation, validatorMiddleware, async (req, res, next) => {
   try {
     const data = await aiAssistantService.answerConfirmation({
       userId: req.userId,
       actor: actorOf(req),
+      authorization: req.headers.authorization,
       chatId: req.body.chatId,
       confirmationId: req.body.confirmationId || null,
       approved: req.body.approved === true || req.body.approved === "true",
       answer: req.body.answer || null,
       uploads: req.body.uploads || {},
+      values: req.body.values || {},
+      timeZone: req.body.timeZone || null,
+      platform: req.body.platform || null,
       locale: req.body.locale || req.headers["accept-language"] || null,
       companyId: req.body.companyId || null,
     });
@@ -131,6 +147,40 @@ router.post("/confirm", validateConfirmation, validatorMiddleware, async (req, r
       data,
       message: "Confirmation answered successfully",
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * What the assistant remembers about the caller: names it knows, things they
+ * asked it to remember, and requests it has learned. `?kind=` narrows it to
+ * `entity`, `fact` or `skill`.
+ */
+router.get("/memory", validateListMemory, validatorMiddleware, async (req, res, next) => {
+  try {
+    const data = await memoryService.list({ userId: req.userId, kind: req.query.kind || null });
+    res.status(200).json({ success: true, data, message: "Memory fetched successfully" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Forget one of them. */
+router.delete("/memory/:id", validateChatId, validatorMiddleware, async (req, res, next) => {
+  try {
+    const data = await memoryService.forget({ userId: req.userId, id: req.params.id });
+    res.status(200).json({ success: true, data, message: "Memory forgotten" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Forget everything. The application's own data is not touched. */
+router.delete("/memory", async (req, res, next) => {
+  try {
+    const data = await memoryService.forgetAll({ userId: req.userId });
+    res.status(200).json({ success: true, data, message: "Memory cleared" });
   } catch (error) {
     next(error);
   }

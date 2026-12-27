@@ -6,6 +6,7 @@ const { ToolRegistry } = require("./toolRegistry");
 const { AgentRunner } = require("./agentRunner");
 const { buildContext, buildSystemPrompt, buildReminder } = require("./agentPrompt");
 const { ScriptedProvider } = require("./providers/scriptedProvider");
+const { AgentProvider, AgentProviderError } = require("./agentProvider");
 const {
   defineTool,
   ToolCall,
@@ -289,7 +290,7 @@ test("a tool call is run and its result is fed back", async () => {
     registry,
   );
 
-  const result = await runner.run({ input: { kind: "user", text: "how many companies?" } });
+  const result = await runner.run({ input: { kind: "user", text: "count our companies for me" } });
 
   assert.equal(result.status, "answered");
   assert.equal(result.reply, "There are 4 companies.");
@@ -311,6 +312,39 @@ test("a tool call is run and its result is fed back", async () => {
   // The second round trip saw the question, the envelope and the result.
   assert.equal(provider.calls.length, 2);
   assert.equal(provider.calls[1].messages.length, 3);
+});
+
+test("an answer given without the model is in the transcript, and marked as such", async () => {
+  const registry = new ToolRegistry().register(countTool());
+  const { provider, runner } = runnerWith([], registry);
+
+  const result = await runner.run({ input: { kind: "user", text: "how many companies do we have?" } });
+
+  assert.equal(result.reply, "You have 4 companies.");
+  assert.equal(provider.calls.length, 0);
+  const said = result.appended.at(-1);
+  assert.equal(said.role, ROLES.ASSISTANT);
+  assert.equal(said.direct, true);
+  assert.match(said.content, /You have 4 companies/);
+});
+
+test("what is remembered reaches a model that keeps the conversation, every turn", async () => {
+  const registry = new ToolRegistry().register(countTool());
+  const { provider, runner } = runnerWith(['{"action":null,"reply":"ok"}'], registry);
+  provider.keepsConversation = true;
+  runner.context = () =>
+    buildContext({
+      memory: { facts: ["Answer in Arabic"], entities: [{ type: "company", id: "c1", label: "BM" }], skills: [] },
+    });
+
+  await runner.run({ input: { kind: "user", text: "change its name" }, conversationRef: "chat-1" });
+
+  const { reminder, system } = provider.calls[0];
+  for (const text of [reminder, system]) {
+    assert.match(text, /BM Agent/);
+    assert.match(text, /- Answer in Arabic/);
+    assert.match(text, /company c1: "BM"/);
+  }
 });
 
 test("a tool the registry does not have is answered as an observation, not a crash", async () => {
@@ -605,4 +639,113 @@ test("an empty question is refused without calling the model", async () => {
   const result = await runner.run({ input: { kind: "user", text: "   " } });
   assert.equal(result.status, "failed");
   assert.equal(provider.calls.length, 0);
+});
+
+/**
+ * The turn a broken model service ends in.
+ *
+ * Nothing here is about the model's judgement: the service did not answer at
+ * all. What the person reads has to say that, because the one thing it must
+ * not do is read as an answer to what they asked.
+ */
+test("a relayed error is framed as the service's, not passed off as a reply", async () => {
+  const provider = new (class extends AgentProvider {
+    constructor() {
+      super({ name: "bm_ai", model: null });
+    }
+
+    async complete() {
+      // What a minified service says when its own code throws.
+      throw new AgentProviderError("_0x5696a4 is not defined", {
+        provider: "bm_ai",
+        statusCode: 200,
+        remote: true,
+      });
+    }
+  })();
+
+  const runner = new AgentRunner({
+    provider,
+    registry: new ToolRegistry(),
+    context: () => buildContext({ userId: "u1" }),
+  });
+
+  const result = await runner.run({ input: { kind: "user", text: "how many companies?" } });
+
+  assert.equal(result.status, "failed");
+  // The clue is kept: whoever reads this is usually the person who can fix
+  // the service, and "something went wrong" would cost them the only thing
+  // there is to go on.
+  assert.match(result.reply, /_0x5696a4 is not defined/);
+  // And framed, so it cannot be read as the answer.
+  assert.match(result.reply, /error from inside the service, not an answer/);
+  assert.match(result.reply, /\(bm_ai\)/, "which service");
+  assert.match(result.reply, /Nothing was changed/);
+});
+
+test("a sentence the provider wrote for a person is shown as it stands", async () => {
+  const provider = new (class extends AgentProvider {
+    constructor() {
+      super({ name: "bm_ai", model: null });
+    }
+
+    async complete() {
+      throw new AgentProviderError("The assistant took too long to answer. Try again.", {
+        provider: "bm_ai",
+      });
+    }
+  })();
+
+  const runner = new AgentRunner({
+    provider,
+    registry: new ToolRegistry(),
+    context: () => buildContext({ userId: "u1" }),
+  });
+
+  const result = await runner.run({ input: { kind: "user", text: "how many companies?" } });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.reply, "The assistant took too long to answer. Try again.");
+  assert.doesNotMatch(result.reply, /inside the service/, "no quoting, no framing");
+});
+
+test("a tool that would ask, but is not marked as a write, cannot be defined", () => {
+  // Three invitation tools were like this: a careful question written for each
+  // and none of them ever asked, because only a write is.
+  const handler = async () => ToolOutcome.success({ summary: "ok" });
+  const base = { name: "x", description: "x", handler };
+  assert.throws(() => defineTool({ ...base, confirmation: () => "Sure?" }), /not marked `writes`/);
+  assert.throws(() => defineTool({ ...base, risk: "low" }), /not marked `writes`/);
+  assert.doesNotThrow(() => defineTool({ ...base, writes: true, confirmation: () => "Sure?" }));
+});
+
+test("a prepare that throws, or answers with neither thing, runs nothing", async () => {
+  for (const prepare of [async () => { throw new Error("down"); }, async () => undefined]) {
+    let ran = false;
+    const registry = new ToolRegistry();
+    registry.registerAll([
+      defineTool({
+        name: "send_it",
+        description: "x",
+        writes: true,
+        prepare,
+        handler: async () => {
+          ran = true;
+          return ToolOutcome.success({ summary: "ok" });
+        },
+      }),
+    ]);
+    const runner = new AgentRunner({
+      provider: new ScriptedProvider({ replies: [
+        '{"action":"send_it","parameters":{}}',
+        '{"action":null,"reply":"It could not be done."}',
+      ] }),
+      registry,
+      context: () => buildContext({ userId: "u1" }),
+    });
+    const result = await runner.run({ input: { kind: "user", text: "send it" } });
+    assert.equal(result.reply, "It could not be done.");
+    assert.equal(ran, false);
+    assert.equal(result.steps[0].outcome.ok, false);
+  }
 });
