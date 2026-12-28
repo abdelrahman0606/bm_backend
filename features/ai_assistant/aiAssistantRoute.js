@@ -30,6 +30,7 @@ const { attachActor, actorOf } = require("../../core/access/accessMiddleware");
  * request body.
  */
 router.use(verifyAuthToken, attachActor);
+router.use("/account", require("./aiAccountRoute"));
 
 /**
  * What the assistant is and what it can do.

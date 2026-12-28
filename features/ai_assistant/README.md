@@ -316,6 +316,24 @@ Two kinds exist, and it is the only thing the runtime cares about:
 `AgentRunner` does not branch on this. It passes the whole transcript and the
 conversation reference, and a provider takes what it needs.
 
+## The account it is signed in to
+
+`bm_ai` answers through a ChatGPT browser in the other project, and voice typing
+there needs an account. A **master** signs it in from the account button in the
+app: ChatGPT's own page opens inside the app, and only the session that results
+is sent. No password passes through this server, and the session is not stored
+or logged here.
+
+| | |
+|---|---|
+| `GET /ai/account` | who is signed in, and which page to sign in on |
+| `PUT /ai/account` | `{"cookies": [{"name", "value", "domain"}]}` |
+| `DELETE /ai/account` | sign out |
+
+A new account replaces the old one only after ChatGPT has accepted it. The AI
+server does not know who is a master, so it answers only this backend, which
+sends `AI_SERVICE_KEY`. Put the same long random value in `config.env` on both.
+
 ## Adding a capability
 
 One place: `tools/index.js`. A feature contributes a `build*Tools(context)`
