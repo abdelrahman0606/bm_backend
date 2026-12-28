@@ -574,6 +574,25 @@ test("a sentence this provider wrote is not marked as the service's", async () =
   );
 });
 
+test("a limit too short to hear the service's reason is raised", (t) => {
+  const factory = require("./providerFactory");
+  const before = { ...process.env };
+  t.after(() => {
+    process.env = before;
+    factory.resetProvider();
+  });
+  process.env.AI_PROVIDER = "bm_ai";
+  process.env.AI_SERVICE_BASE_URL = "http://ai.test/api/v1";
+  const waits = (value) => {
+    process.env.AI_SERVICE_TIMEOUT_MS = value;
+    factory.resetProvider();
+    return factory.getProvider()._client.defaults.timeout;
+  };
+
+  assert.equal(waits("60000"), 120000);
+  assert.equal(waits("180000"), 180000);
+});
+
 test("a service that cannot be reached is ours to describe", async () => {
   const client = {
     post: async () => {

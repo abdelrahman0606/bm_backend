@@ -21,8 +21,8 @@ const { ScriptedProvider } = require("./scriptedProvider");
  * # bm_ai — the AI chat service in its own project
  * AI_SERVICE_BASE_URL=http://127.0.0.1:6060/api/v1
  * AI_SERVICE_MESSAGE_PATH=/ai/message
- * AI_SERVICE_TIMEOUT_MS=120000   (more than the service's own 75s wait, so its
- *                                 reason arrives before this gives up)
+ * AI_SERVICE_TIMEOUT_MS=120000   (never less: the service answers within 105s,
+ *                                 and giving up sooner loses its reason)
  *
  * # openai — anything speaking chat-completions, local models included
  * AI_OPENAI_BASE_URL=http://127.0.0.1:11434/v1
@@ -62,6 +62,12 @@ const _bool = (name, fallback = false) => {
   return ["1", "true", "yes", "on"].includes(value.toLowerCase());
 };
 
+/**
+ * The least the AI service is waited for. A `config.env` still holding the old
+ * 60 seconds turned every failure there into "took too long", whatever it was.
+ */
+const MIN_SERVICE_TIMEOUT_MS = 120000;
+
 /** How each provider is built from the environment. */
 const BUILDERS = {
   [BmAiServiceProvider.providerName]: () =>
@@ -69,7 +75,10 @@ const BUILDERS = {
       baseUrl: _text("AI_SERVICE_BASE_URL"),
       messagePath: _text("AI_SERVICE_MESSAGE_PATH", "/ai/message"),
       model: _text("AI_SERVICE_MODEL"),
-      timeout: _int("AI_SERVICE_TIMEOUT_MS", 120000),
+      timeout: Math.max(
+        MIN_SERVICE_TIMEOUT_MS,
+        _int("AI_SERVICE_TIMEOUT_MS", MIN_SERVICE_TIMEOUT_MS),
+      ),
     }),
 
   [OpenAiCompatibleProvider.providerName]: () =>
