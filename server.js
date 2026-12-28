@@ -32,7 +32,7 @@ const {
   setEventDispatcher,
 } = require("./core/events/eventDispatcher");
 
-const morgan = require("morgan");
+const { requestLogger } = require("./middlewares/requestLogger");
 const {
   initializeDatabases,
   closeDatabases,
@@ -140,11 +140,7 @@ firebaseService.initializeFirebase();
 
 //express app initialization
 const app = express();
-// Middleware for logging in development mode
-if (process.env.NODE_ENV === "development") {
-  app.use(morgan("dev"));
-  console.log(`Morgan enabled in ${process.env.NODE_ENV} mode`);
-}
+app.use(requestLogger());
 
 
 // Sample route

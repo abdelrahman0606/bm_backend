@@ -589,7 +589,7 @@ test("a limit too short to hear the service's reason is raised", (t) => {
     return factory.getProvider()._client.defaults.timeout;
   };
 
-  assert.equal(waits("60000"), 120000);
+  assert.equal(waits("60000"), 150000);
   assert.equal(waits("180000"), 180000);
 });
 

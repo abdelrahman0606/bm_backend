@@ -740,6 +740,8 @@ class AgentRunner {
    * "something went wrong" would cost them the one clue there is.
    */
   _providerFailure(error, steps = []) {
+    // It goes out as an ordinary answer, status 200, so nothing else logs it.
+    console.error(`[ai] the model service failed: ${error.message}`);
     if (!(error instanceof AgentProviderError)) {
       return `The assistant could not be reached: ${error.message}`;
     }
