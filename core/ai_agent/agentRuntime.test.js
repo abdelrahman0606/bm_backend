@@ -749,3 +749,47 @@ test("a prepare that throws, or answers with neither thing, runs nothing", async
     assert.equal(result.steps[0].outcome.ok, false);
   }
 });
+
+test("a model that stops after the change was made does not hide the change", async () => {
+  const run = async ({ report = null, writes = true, text = "invite a manager" }) => {
+    const replies = ['{"action":"do_it","parameters":{}}'];
+    const provider = new (class extends AgentProvider {
+      constructor() {
+        super({ name: "bm_ai", model: null });
+      }
+
+      async complete() {
+        if (replies.length) return { text: replies.shift() };
+        throw new AgentProviderError("Timed out after 75000ms", { provider: "bm_ai", remote: true });
+      }
+    })();
+    const registry = new ToolRegistry();
+    registry.registerAll([
+      defineTool({
+        name: "do_it",
+        description: "x",
+        ...(writes ? { writes: true, risk: "low" } : {}),
+        handler: async () => ToolOutcome.success({ summary: "1D740F22 · manager", report }),
+      }),
+    ]);
+    const runner = new AgentRunner({
+      provider,
+      registry,
+      policy: new (require("./agentPolicy").ConfirmationPolicy)({ mode: "never" }),
+      context: () => buildContext({ userId: "u1" }),
+    });
+    return runner.run({ input: { kind: "user", text } });
+  };
+
+  const plain = await run({});
+  assert.equal(plain.status, "answered", "a try again would do it twice");
+  assert.match(plain.reply, /1D740F22 · manager/);
+  assert.doesNotMatch(plain.reply, /Nothing was changed/);
+
+  const report = { en: "Code: 1D740F22", ar: "الكود: 1D740F22" };
+  assert.match((await run({ report, text: "اعمل دعوة لمدير" })).reply, /^الكود: 1D740F22/);
+
+  const read = await run({ writes: false });
+  assert.equal(read.status, "failed");
+  assert.match(read.reply, /Nothing was changed/);
+});

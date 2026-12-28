@@ -192,6 +192,7 @@ class ToolOutcome {
     retryable = false,
     next = null,
     say = null,
+    report = null,
   } = {}) {
     this.ok = Boolean(ok);
     this.summary = String(summary ?? "");
@@ -216,11 +217,17 @@ class ToolOutcome {
      */
     this.next = next;
     this.say = say;
+    /**
+     * What to tell the person, `{ en, ar }`, if the model does not come back to
+     * say it. Without one they get the summary, which is short for a tile and
+     * may leave out the very thing they asked for.
+     */
+    this.report = report;
     Object.freeze(this);
   }
 
-  static success({ summary, data = null, show = null, next = null, say = null }) {
-    return new ToolOutcome({ ok: true, summary, data, show, next, say });
+  static success({ summary, data = null, show = null, next = null, say = null, report = null }) {
+    return new ToolOutcome({ ok: true, summary, data, show, next, say, report });
   }
 
   static failure(error, { summary, uncertain = false, retryable = false, next = null, say = null } = {}) {
