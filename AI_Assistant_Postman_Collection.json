@@ -1519,6 +1519,68 @@
         },
         "description": "Clears what the assistant remembers about the caller."
       }
+    },
+    {
+      "name": "Account (master only)",
+      "item": [
+        {
+          "name": "Who is signed in",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{base_url}}/ai/account",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "ai",
+                "account"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sign in with a session",
+          "request": {
+            "method": "PUT",
+            "url": {
+              "raw": "{{base_url}}/ai/account",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "ai",
+                "account"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cookies\": [\n    {\n      \"name\": \"__Secure-next-auth.session-token\",\n      \"value\": \"<session>\",\n      \"domain\": \".chatgpt.com\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Sign out",
+          "request": {
+            "method": "DELETE",
+            "url": {
+              "raw": "{{base_url}}/ai/account",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "ai",
+                "account"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }
