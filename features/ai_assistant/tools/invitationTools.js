@@ -276,8 +276,13 @@ const createInvitation = ({ userId, actor }) =>
       );
 
       const brief = _brief(invitation);
+      const link = brief.link ? `\n${brief.link}` : "";
       return ToolOutcome.success({
         summary: `${brief.code} · ${role} · ${company.title}`,
+        report: {
+          en: `The invitation to ${company.title} as ${role} is ready. Code: ${brief.code}. It expires in ${days} days.${link}`,
+          ar: `الدعوة لشركة ${company.title} بدور ${role} جاهزة. الكود: ${brief.code}. صالحة لمدة ${days} يوم.${link}`,
+        },
         data: {
           created: true,
           invitation: brief,

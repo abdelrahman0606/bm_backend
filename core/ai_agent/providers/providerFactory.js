@@ -21,7 +21,8 @@ const { ScriptedProvider } = require("./scriptedProvider");
  * # bm_ai — the AI chat service in its own project
  * AI_SERVICE_BASE_URL=http://127.0.0.1:6060/api/v1
  * AI_SERVICE_MESSAGE_PATH=/ai/message
- * AI_SERVICE_TIMEOUT_MS=60000
+ * AI_SERVICE_TIMEOUT_MS=120000   (more than the service's own 75s wait, so its
+ *                                 reason arrives before this gives up)
  *
  * # openai — anything speaking chat-completions, local models included
  * AI_OPENAI_BASE_URL=http://127.0.0.1:11434/v1
@@ -68,7 +69,7 @@ const BUILDERS = {
       baseUrl: _text("AI_SERVICE_BASE_URL"),
       messagePath: _text("AI_SERVICE_MESSAGE_PATH", "/ai/message"),
       model: _text("AI_SERVICE_MODEL"),
-      timeout: _int("AI_SERVICE_TIMEOUT_MS", 60000),
+      timeout: _int("AI_SERVICE_TIMEOUT_MS", 120000),
     }),
 
   [OpenAiCompatibleProvider.providerName]: () =>

@@ -13,6 +13,11 @@ const { buildReminder, buildSystemPrompt } = require("./agentPrompt");
 const { parse } = require("./agentResponseParser");
 const { AgentProviderError } = require("./agentProvider");
 
+const CUT_SHORT = {
+  en: "The assistant service stopped after this. If you asked for anything else as well, ask for it again.",
+  ar: "خدمة المساعد وقفت بعد الخطوة دي. لو كنت طالب حاجة تانية معاها، اطلبها تاني.",
+};
+
 const STOPPED = {
   en: "That step was not taken, so I stopped there. Ask again when you want to carry on.",
   ar: "الخطوة دي ما اتعملتش، فوقفت هنا. اطلبها تاني لما تحب تكمّل.",
@@ -396,7 +401,13 @@ class AgentRunner {
         raw = reply.text;
         if (reply.conversationRef) ref = reply.conversationRef;
       } catch (error) {
-        const message = this._providerFailure(error);
+        const done = this._doneSoFar(steps, language);
+        if (done) {
+          // Not a failure: what was asked for happened, and offering to try
+          // again would do it twice.
+          return { ...this._sayDirectly(done, append), appended, steps, conversationRef: ref, stepsUsed: step };
+        }
+        const message = this._providerFailure(error, steps);
         this._emit({ type: "error", message });
         return this._failure(message, { appended, steps, ref, stepsUsed: step });
       }
@@ -728,7 +739,7 @@ class AgentRunner {
    * usually the person who can fix the service, and a sentence that said only
    * "something went wrong" would cost them the one clue there is.
    */
-  _providerFailure(error) {
+  _providerFailure(error, steps = []) {
     if (!(error instanceof AgentProviderError)) {
       return `The assistant could not be reached: ${error.message}`;
     }
@@ -737,9 +748,24 @@ class AgentRunner {
     const name = error.provider ? ` (${error.provider})` : "";
     return (
       `The assistant service${name} did not answer: "${error.message}". ` +
-      "That is an error from inside the service, not an answer to the " +
-      "question. Nothing was changed."
+      "That is an error from inside the service, not an answer to the question." +
+      (this._writesIn(steps).length === 0 ? " Nothing was changed." : "")
     );
+  }
+
+  _writesIn(steps) {
+    return steps.filter((step) => this.registry.find(step.tool)?.writes);
+  }
+
+  /**
+   * What this turn has already changed, for a person whose model stopped
+   * answering after it. Null when it changed nothing.
+   */
+  _doneSoFar(steps, language) {
+    const writes = this._writesIn(steps).filter((step) => step.outcome.ok);
+    if (writes.length === 0) return null;
+    const lines = writes.map(({ outcome }) => inLanguage(outcome.report, language) || `• ${outcome.summary}`);
+    return [...lines, inLanguage(CUT_SHORT, language)].join("\n\n");
   }
 
   _observation(toolName, outcome) {
