@@ -15,6 +15,12 @@ const sendErrorProd = (err, res) => {
 const globalError = (err, req, res, next) => {
   err.statusCode = err.statusCode || 500;
   err.status = err.status || "error";
+  // The caller gets the message; the reason stays here, for whoever runs this.
+  if (err.statusCode >= 500) {
+    const path = (req.originalUrl || req.url || "").split("?")[0];
+    console.error(`[error] ${req.method} ${path} ${err.statusCode}: ${err.stack || err.message}`);
+  }
+
   if (process.env.NODE_ENV === "development") {
     sendErrorDev(err, res);
   } else {
